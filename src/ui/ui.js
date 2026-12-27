@@ -64,6 +64,10 @@ const appCreated = createApp({
             exportGlbRequested: new Subject(),
             exportTextureSize: 0, // largest exported texture side, 0: as loaded
             exportStatus: "",
+            exportPainterRequested: new Subject(),
+            painterTextureSize: 4096,
+            painterSummary: undefined, // what the Painter export would contain: { textureSets, triangles }
+            painterStatus: "",
             exporting: false,
             textureFolderAdd: new Subject(),
             textureFolderRemove: new Subject(),

@@ -2235,12 +2235,24 @@ export default async () => {
                 ? { materials: new Set(), nodes: new Set() }
                 : getShownParts(state.gltf, state.sceneIndex ?? 0);
         app.materialsShown = [...shownParts.materials];
+        refreshPainterSummary();
+    }
+
+    let painterSummaryTimer = undefined;
+    /** What the Painter export would contain, once the changes to the shown parts settled. */
+    function refreshPainterSummary() {
+        clearTimeout(painterSummaryTimer);
+        painterSummaryTimer = setTimeout(() => {
+            const loaded = state.gltf !== undefined && state.gltf !== emptyGltf;
+            app.painterSummary = loaded ? view.summarizePainterGlb(state) : undefined;
+        }, 300);
     }
 
     function setHiddenMaterials(indices) {
         app.materialsHidden = [...new Set(indices)];
         // A new set each time: the renderer rebuilds its draw lists when the reference changes.
         state.hiddenMaterialIndices = new Set(app.materialsHidden);
+        refreshPainterSummary();
         redraw = true;
     }
 
@@ -2492,8 +2504,14 @@ export default async () => {
         if (typeof mainFile === "string") return decodeURIComponent(mainFile.split(/[?#]/)[0].split("/").pop());
         return mainFile?.name ?? "model.gltf";
     }
-    // Export for Blender: what the view shows as a standard GLB (see GltfView.exportGlb)
-    app.exportGlbRequested.subscribe(async (maxTextureSize) => {
+    /**
+     * Downloads a GLB export of what the view shows.
+     * @param {string} statusKey app property showing the progress
+     * @param {string} suffix appended to the model's name in the file name
+     * @param {(onProgress) => Promise<{blob, warnings}>} write
+     * @param {() => string} [details] added to the final status
+     */
+    async function exportShownModel(statusKey, suffix, write, details = () => ".") {
         if (app.exporting) {
             return;
         }
@@ -2504,32 +2522,53 @@ export default async () => {
         const preset = app.packagePresets.find((p) => p.id === app.loadedPackagePreset);
         const baseName = (preset?.title ?? modelFileName().replace(/\.(gltf|glb)$/i, "")).replace(/[\\/:*?"<>|]+/g, "_");
         app.exporting = true;
-        app.exportStatus = "Exporting…";
+        app[statusKey] = "Exporting…";
         try {
-            // which X-Plane dataref drives each behavior animation (see xplane_datarefs.js)
-            const drivers = behavior.data === undefined ? new Map() : xplaneAnimationDrivers(behavior.data, state.gltf);
-            const { blob, warnings } = await view.exportGlb(state, {
-                maxTextureSize,
-                onProgress: ({ done, total }) => {
-                    app.exportStatus = `Writing textures: ${done} / ${total}`;
-                },
-                animationExtras: (index) => (drivers.has(index) ? { xplane: drivers.get(index) } : undefined)
+            const { blob, warnings } = await write(({ done, total }) => {
+                app[statusKey] = `Writing textures: ${done} / ${total}`;
             });
+            const fileName = `${baseName}${suffix}.glb`;
             const url = URL.createObjectURL(blob);
-            downloadDataURL(`${baseName}.glb`, url);
+            downloadDataURL(fileName, url);
             setTimeout(() => URL.revokeObjectURL(url), 60000);
-            app.exportStatus =
-                `Exported ${baseName}.glb (${(blob.size / 2 ** 20).toFixed(1)} MB)` +
-                (drivers.size > 0 ? `, ${drivers.size} animations with X-Plane datarefs.` : ".");
+            app[statusKey] = `Exported ${fileName} (${(blob.size / 2 ** 20).toFixed(1)} MB)${details()}`;
             warnings.forEach((warning) => app.warn(warning));
         } catch (error) {
             console.error(error);
-            app.exportStatus = "";
+            app[statusKey] = "";
             app.error(`Export failed: ${error?.message ?? error}`);
         } finally {
             app.exporting = false;
         }
+    }
+
+    // Export for Blender: a standard GLB (see GltfView.exportGlb)
+    app.exportGlbRequested.subscribe((maxTextureSize) => {
+        let drivers = new Map();
+        exportShownModel(
+            "exportStatus",
+            "",
+            async (onProgress) => {
+                // which X-Plane dataref drives each behavior animation (see xplane_datarefs.js)
+                if (behavior.data !== undefined) {
+                    drivers = xplaneAnimationDrivers(behavior.data, state.gltf);
+                }
+                return await view.exportGlb(state, {
+                    maxTextureSize,
+                    onProgress,
+                    animationExtras: (index) => (drivers.has(index) ? { xplane: drivers.get(index) } : undefined)
+                });
+            },
+            () => (drivers.size > 0 ? `, ${drivers.size} animations with X-Plane datarefs.` : ".")
+        );
     });
+
+    // Export for Substance 3D Painter (see GltfView.exportPainterGlb)
+    app.exportPainterRequested.subscribe((maxTextureSize) =>
+        exportShownModel("painterStatus", "_Painter", (onProgress) =>
+            view.exportPainterGlb(state, { maxTextureSize, onProgress })
+        )
+    );
 
     async function buildSavedFiles() {
         const byFile = new Map(); // path -> [{ sourceIndex, doc, toSource }]
