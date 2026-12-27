@@ -2504,6 +2504,10 @@ export default async () => {
         if (typeof mainFile === "string") return decodeURIComponent(mainFile.split(/[?#]/)[0].split("/").pop());
         return mainFile?.name ?? "model.gltf";
     }
+    function shownModelName() {
+        const preset = app.packagePresets.find((p) => p.id === app.loadedPackagePreset);
+        return preset?.title ?? modelFileName().replace(/\.(gltf|glb)$/i, "");
+    }
     /**
      * Downloads a GLB export of what the view shows.
      * @param {string} statusKey app property showing the progress
@@ -2519,8 +2523,7 @@ export default async () => {
             app.warn("Load a model first.");
             return;
         }
-        const preset = app.packagePresets.find((p) => p.id === app.loadedPackagePreset);
-        const baseName = (preset?.title ?? modelFileName().replace(/\.(gltf|glb)$/i, "")).replace(/[\\/:*?"<>|]+/g, "_");
+        const baseName = shownModelName().replace(/[\\/:*?"<>|]+/g, "_");
         app.exporting = true;
         app[statusKey] = "Exporting…";
         try {
@@ -2563,12 +2566,33 @@ export default async () => {
         );
     });
 
-    // Export for Substance 3D Painter (see GltfView.exportPainterGlb)
-    app.exportPainterRequested.subscribe((maxTextureSize) =>
+    // Export for Substance 3D Painter (see GltfView.exportPainterGlb). The UDIMs are kept per model.
+    const painterUdimsKey = () => `painterUdims:${shownModelName()}`;
+    app.painterDialogOpened.subscribe(() => {
+        app.painterUdims = [];
+        try {
+            app.painterUdims = JSON.parse(window.localStorage.getItem(painterUdimsKey())) ?? [];
+        } catch {
+            // storage may be blocked
+        }
+        app.painterStatus = "";
+        app.painterDialogOpen = true;
+    });
+    app.painterUdimsChanged.subscribe((udims) => {
+        app.painterUdims = udims;
+        app.painterStatus = "";
+        try {
+            window.localStorage.setItem(painterUdimsKey(), JSON.stringify(udims));
+        } catch {
+            // storage may be blocked
+        }
+    });
+    app.exportPainterRequested.subscribe(() => {
+        const udims = JSON.parse(JSON.stringify(app.painterUdims));
         exportShownModel("painterStatus", "_Painter", (onProgress) =>
-            view.exportPainterGlb(state, { maxTextureSize, onProgress })
-        )
-    );
+            view.exportPainterGlb(state, { maxTextureSize: app.painterTextureSize, onProgress, udims })
+        );
+    });
 
     async function buildSavedFiles() {
         const byFile = new Map(); // path -> [{ sourceIndex, doc, toSource }]

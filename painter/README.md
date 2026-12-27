@@ -2,7 +2,8 @@
 
 `msfs_glb_project.py` is a plugin for Substance 3D Painter (tested with 12.2). It creates a project
 from a GLB saved with **Export for Substance Painter** on the viewer's Models tab, with one texture
-set per material and all PBR textures assigned.
+set per material or UDIM and all PBR textures assigned. It also exports the painted textures under
+their original names.
 
 ## Install
 
@@ -11,14 +12,53 @@ set per material and all PBR textures assigned.
 
 ## Use
 
-1. In the viewer, load a model and hide the parts you don't want to paint. Then use
-   *Export for Substance Painter*. The number of texture sets and triangles is shown above the button.
-2. In Painter, choose *File > New project from MSFS GLB...* and select the file.
+1. In the viewer, load a model and hide the parts you don't want to paint. Then choose
+   *UDIMs and export...* on the Models tab, combine materials if you like (see below) and export.
+2. In Painter, choose *File > New project from MSFS GLB...* and select the file. If Painter has just
+   started, wait until it has loaded its library.
+3. When you are done, choose *File > Export MSFS textures...*, choose the resolution
+   of each texture set, and then a folder.
 
 The textures are in the layer *Imported textures* of each texture set; paint on the layers above it.
 
 Use the plugin, not *File > New*: Painter's own import shows transparent materials (decals, glass) as
 opaque, with a base colour that is too bright where they are transparent.
+
+## UDIMs
+
+A UDIM makes several materials one texture set, each material being a tile (1001, 1002, ...). You can
+paint across them and use one layer stack.
+
+- Select materials on the left and choose *New UDIM from selection*, or *Add selection* to extend a
+  UDIM. Names and tile numbers can be edited. Materials that are already numbered, like *Fuse_1001*,
+  are suggested as a UDIM.
+- A texture set has one shader, so only materials that are blended the same way fit into a UDIM:
+  opaque, transparent, or decals with the same blend factors.
+- The viewer remembers the UDIMs per model. Tiles of hidden materials are kept but not exported.
+- Painter can't add UDIMs to an existing project, so define them before the export.
+- With UDIMs, Painter accepts only triangles inside a tile. Materials that repeat their texture are
+  cut at the texture's edges, which adds triangles.
+
+UDIMs are only for painting. The aircraft keeps its materials and UVs, and the export below writes
+one file per tile and texture.
+
+## Export MSFS textures
+
+Writes PNG files named like the textures the materials came from, in the layout MSFS uses: base color
+(with opacity for transparent materials), COMP (occlusion, roughness, metallic), normal and emissive.
+
+- *Same as texture set* gives each file the resolution of its texture set or tile. Any other
+  resolution applies to all files of the texture set, including all tiles of a UDIM. The choices are
+  stored in the project.
+- 8192 is larger than Painter's texture sets can be. As in Painter's own export, the layers are computed
+  at that size for the file.
+- Texture sets whose textures are all written by another one (see below) aren't in the list.
+- Areas no exported part uses keep the original texture, for the parts you have hidden.
+- Material colors and factors aren't included, as the simulator applies them itself. While exporting,
+  the plugin hides its *Material tint* layers and Painter's *Multiply factors*.
+- A texture used by several materials is written once, from the first of them. The plugin lists these
+  textures, and the viewer's dialog marks them as *shared texture*: paint them on one material only.
+- Materials without a texture have no file. What you paint on them isn't exported.
 
 ## Transparent materials
 
@@ -46,5 +86,5 @@ them again.
 - Identical materials of different models become one texture set.
 - Not included: detail maps, dirt, clear coat, iridescence, and occlusion on the second UV set, which
   Painter doesn't support.
-- Materials that tile a small texture (UVs outside 0-1) are shown correctly, but Painter can only
-  paint the 0-1 area.
+- Materials that tile a small texture (UVs outside 0-1) are shown correctly, but without UDIMs
+  Painter can only paint the 0-1 area.

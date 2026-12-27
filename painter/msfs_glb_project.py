@@ -5,6 +5,11 @@ texture set gets an opaque shader, and the base colour is mixed towards white wh
 transparent. This plugin creates the project and then gives the transparent materials
 - a shader that shows their opacity, blending MSFS decals like the simulator does,
 - their base colour without the alpha channel; the opacity channel stays as imported.
+
+Materials the viewer combined into a UDIM arrive as one material without textures, which lists the
+original materials per tile (extras.msfsTiles). The plugin gives its texture set their textures.
+
+"Export MSFS textures" writes the textures back under the names of the files they came from.
 """
 
 import json
@@ -14,9 +19,12 @@ import shutil
 import struct
 import tempfile
 
-from PySide6 import QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
+import substance_painter.application as application
+import substance_painter.colormanagement as colormanagement
 import substance_painter.event as event
+import substance_painter.export as export
 import substance_painter.js as js
 import substance_painter.layerstack as layerstack
 import substance_painter.logging as log
@@ -26,12 +34,23 @@ import substance_painter.textureset as textureset
 import substance_painter.ui as ui
 
 TITLE = "New project from MSFS GLB"
+EXPORT_TITLE = "Export MSFS textures"
 # the fill layer Painter creates, "Imported textures (transformed)" with UV transforms
 IMPORTED_LAYER = "Imported textures"
 
 # folder: images imported into the open project. Painter reads them late, at the latest when the
 # project is saved for the first time, so they stay until it is closed.
-_state = {"action": None, "glb": None, "folder": None}
+_state = {"actions": [], "glb": None, "folder": None}
+
+EXPORT_RESOLUTIONS = (512, 1024, 2048, 4096, 8192)
+MAX_TEXTURE_SET_WIDTH = 4096  # Painter's limit; only files can be larger
+
+# Layers and effects that show a material's color factors. The sim applies those itself, so they
+# are hidden while textures are exported.
+TINT_LAYER = "Material tint"
+IMPORTED_TINT_EFFECT = "Multiply factors"  # Painter's own
+
+Channel = textureset.ChannelType
 
 ALPHA_TEST_SHADER = "pbr-metal-rough-with-alpha-test"  # Painter's own
 
@@ -110,16 +129,24 @@ class Glb:
             self.json = json.loads(file.read(length))
         self.binary_offset = 20 + length + 8
 
-    def base_color_image(self, material):
-        """Index of the material's base colour image, None without one."""
-        texture = material.get("pbrMetallicRoughness", {}).get("baseColorTexture")
+    def image_index(self, texture):
+        """Index of the image of a texture info, None without one."""
         return None if texture is None else self.json["textures"][texture["index"]].get("source")
 
-    def read_image(self, index):
+    def base_color_image(self, material):
+        return self.image_index(material.get("pbrMetallicRoughness", {}).get("baseColorTexture"))
+
+    def image_bytes(self, index):
         view = self.json["bufferViews"][self.json["images"][index]["bufferView"]]
         with open(self.path, "rb") as file:
             file.seek(self.binary_offset + view.get("byteOffset", 0))
-            return QtGui.QImage.fromData(file.read(view["byteLength"]))
+            return file.read(view["byteLength"])
+
+    def read_image(self, index):
+        return QtGui.QImage.fromData(self.image_bytes(index))
+
+    def udim_materials(self):
+        return [m for m in self.json.get("materials", []) if "msfsTiles" in m.get("extras", {})]
 
 
 def fix_base_colors(glb, folder):
@@ -143,6 +170,382 @@ def fix_base_colors(glb, folder):
                     changed += 1
                     break
     return changed
+
+
+class TileTextures:
+    """Writes the textures of a UDIM's tiles as image sequences, one per channel."""
+
+    def __init__(self, glb, name, folder):
+        self.glb = glb
+        self.path = os.path.join(folder, re.sub(r"[^\w-]", "_", name))
+        self.first = {}  # channel -> a file of its sequence
+
+    def file(self, channel, udim):
+        path = f"{self.path}_{channel.name}.{udim}.png"
+        self.first.setdefault(channel, path)
+        return path
+
+    def constant(self, channel, udim, values):
+        image = QtGui.QImage(8, 8, QtGui.QImage.Format_RGB888)
+        image.fill(QtGui.QColor.fromRgbF(*values))
+        self.save(image, channel, udim)
+
+    def copy(self, channel, udim, index):
+        with open(self.file(channel, udim), "wb") as file:
+            file.write(self.glb.image_bytes(index))
+
+    def plane(self, channel, udim, image, component):
+        """One component (0-3: RGBA) of an RGBA8888 image as a grey image."""
+        width, height = image.width(), image.height()
+        data = bytes(image.constBits())[component::4]
+        self.save(
+            QtGui.QImage(data, width, height, width, QtGui.QImage.Format_Grayscale8), channel, udim
+        )
+
+    def save(self, image, channel, udim):
+        path = self.file(channel, udim)
+        if not image.save(path, "PNG", 80):  # little compression: Painter reads it once
+            raise OSError(f"Could not write {path}")
+
+
+def fill_udim(glb, udim_material, texture_set, folder):
+    """Gives the texture set of a UDIM the textures of its materials, as Painter's import does."""
+    stack = texture_set.all_stacks()[0]
+    tiles = udim_material["extras"]["msfsTiles"]
+    materials = [tile["material"] for tile in tiles]
+    channels = [Channel.BaseColor, Channel.Roughness, Channel.Metallic]
+    if any("normalTexture" in material for material in materials):
+        channels.append(Channel.Normal)
+    if any("occlusionTexture" in material for material in materials):
+        channels.append(Channel.AO)
+    if any(any(material.get("emissiveFactor", [])) for material in materials):
+        channels.append(Channel.Emissive)
+    if udim_material.get("alphaMode", "OPAQUE") != "OPAQUE":
+        channels.append(Channel.Opacity)
+
+    textures = TileTextures(glb, udim_material["name"], folder)
+    tints = []  # (uv tile, material name, {channel: factors})
+    resolutions = {}
+    for tile in tiles:
+        udim, material = tile["udim"], tile["material"]
+        uv_tile = texture_set.uv_tile((udim - 1001) % 10, (udim - 1001) // 10)
+        size, tint = write_tile(textures, udim, material, channels)
+        resolutions[uv_tile] = textureset.Resolution(size, size)
+        if tint:
+            tints.append((uv_tile, material["name"], tint))
+        name_tile(uv_tile, material)
+    texture_set.set_resolution(max(resolutions.values(), key=lambda size: size.width))
+    texture_set.set_uvtiles_resolution(resolutions)
+
+    for channel, channel_format in (
+        (Channel.AO, textureset.ChannelFormat.L8),
+        (Channel.Opacity, textureset.ChannelFormat.L8),
+        (Channel.Normal, textureset.ChannelFormat.RGB16F),
+        (Channel.Emissive, textureset.ChannelFormat.sRGB8),
+    ):
+        if channel in channels and not stack.has_channel(channel):
+            stack.add_channel(channel, channel_format)
+
+    for node in layerstack.get_root_layer_nodes(stack):
+        if node.get_name().startswith("Imported"):  # the UDIM material's own, white
+            layerstack.delete_node(node)
+    layer = insert_fill_below_paint(stack, IMPORTED_LAYER, channels)
+    for channel in channels:
+        sequence = resource.import_project_resource(textures.first[channel], resource.Usage.TEXTURE)
+        source = layer.set_source(channel, sequence.identifier())
+        if channel == Channel.Normal:  # taken for DirectX otherwise
+            source.set_color_space(colormanagement.NormalColorSpace.NormalXYZRight)
+    for uv_tile, name, tint in tints:
+        insert_tint(layer, uv_tile, name, tint)
+
+
+def write_tile(textures, udim, material, channels):
+    """Returns the size of the tile's textures and the factors to multiply them with."""
+    glb = textures.glb
+    pbr = material["pbrMetallicRoughness"]
+    *color, alpha = pbr.get("baseColorFactor", [1, 1, 1, 1])
+    roughness, metallic = pbr.get("roughnessFactor", 1), pbr.get("metallicFactor", 1)
+    emissive = material.get("emissiveFactor", [0, 0, 0])
+    sizes = [128]
+    tint = {}
+
+    def constant_or_tint(channel, factors, has_texture):
+        if channel not in channels:
+            return
+        if not has_texture:
+            textures.constant(channel, udim, factors)
+        elif any(factor != 1 for factor in factors):
+            tint[channel] = factors
+
+    def read(index):
+        image = glb.read_image(index).convertToFormat(QtGui.QImage.Format_RGBA8888)
+        sizes.append(max(image.width(), image.height()))
+        return image
+
+    index = glb.base_color_image(material)
+    if index is not None:
+        image = read(index)
+        if Channel.Opacity in channels:
+            textures.save(
+                image.convertToFormat(QtGui.QImage.Format_RGB888), Channel.BaseColor, udim
+            )
+            textures.plane(Channel.Opacity, udim, image, 3)
+        else:
+            textures.copy(Channel.BaseColor, udim, index)
+    constant_or_tint(Channel.BaseColor, color, index is not None)
+    constant_or_tint(Channel.Opacity, [alpha] * 3, index is not None)
+
+    index = glb.image_index(pbr.get("metallicRoughnessTexture"))
+    comp = None if index is None else read(index)
+    if comp is not None:
+        textures.plane(Channel.Roughness, udim, comp, 1)
+        textures.plane(Channel.Metallic, udim, comp, 2)
+    constant_or_tint(Channel.Roughness, [roughness] * 3, comp is not None)
+    constant_or_tint(Channel.Metallic, [metallic] * 3, comp is not None)
+
+    if Channel.AO in channels:
+        occlusion = glb.image_index(material.get("occlusionTexture"))
+        if occlusion is None:
+            textures.constant(Channel.AO, udim, [1, 1, 1])
+        else:
+            textures.plane(Channel.AO, udim, comp if occlusion == index else read(occlusion), 0)
+
+    if Channel.Normal in channels:
+        index = glb.image_index(material.get("normalTexture"))
+        if index is None:
+            textures.constant(Channel.Normal, udim, [128 / 255, 128 / 255, 1])
+        else:
+            textures.copy(Channel.Normal, udim, index)
+
+    index = glb.image_index(material.get("emissiveTexture"))
+    if index is not None and Channel.Emissive in channels:
+        textures.copy(Channel.Emissive, udim, index)
+    constant_or_tint(Channel.Emissive, emissive, index is not None)
+
+    size = max(sizes)
+    return min(1 << (size - 1).bit_length(), MAX_TEXTURE_SET_WIDTH), tint
+
+
+def name_tile(uv_tile, material):
+    """Names the tile after its textures, for export presets with $uvTileName."""
+    names = list(msfs_texture_names(material).values())
+    prefix = os.path.commonprefix(names) if len(names) > 1 else ""
+    try:
+        uv_tile.name = prefix.rstrip("_-. ") or material["name"]
+        uv_tile.description = material["name"]
+    except ValueError:  # the name is taken by another tile or has reserved characters
+        pass
+
+
+def insert_fill_below_paint(stack, name, channels):
+    nodes = layerstack.get_root_layer_nodes(stack)
+    if nodes:
+        position = layerstack.InsertPosition.below_node(nodes[-1])
+    else:
+        position = layerstack.InsertPosition.from_textureset_stack(stack)
+    layer = layerstack.insert_fill(position)
+    layer.set_name(name)
+    layer.active_channels = set(channels)
+    return layer
+
+
+def insert_tint(layer, uv_tile, name, tint):
+    """A layer above the textures that multiplies one tile with its material's factors."""
+    node = layerstack.insert_fill(layerstack.InsertPosition.above_node(layer))
+    node.set_name(f"{TINT_LAYER} {name} (not exported)")
+    node.active_channels = set(tint)
+    node.set_geometry_mask(layerstack.GeometryMaskUVTilesParams(uv_tiles=[uv_tile]))
+    for channel, factors in tint.items():
+        node.set_source(channel, colormanagement.Color(*factors))
+        node.set_blending_mode(layerstack.BlendingMode.Multiply, channel)
+
+
+def msfs_texture_names(material):
+    names = material.get("extras", {}).get("msfsTextures", {})
+    return {key: name for key, name in names.items() if isinstance(name, str)}
+
+
+def remember_textures(glb):
+    """Stores in the project which texture files its texture sets and tiles came from."""
+    entries = []
+    for material in glb.json.get("materials", []):
+        tiles = material.get("extras", {}).get("msfsTiles", [{"udim": None, "material": material}])
+        for tile in tiles:
+            original = tile["material"]
+            names = msfs_texture_names(original)
+            if not names:
+                continue
+            entries.append(
+                {
+                    "textureSet": material["name"],
+                    "udim": tile["udim"],
+                    "names": names,
+                    "directX": original["extras"]["msfsTextures"].get("directX", True),
+                    "alpha": original.get("alphaMode", "OPAQUE") != "OPAQUE",
+                }
+            )
+    project.Metadata("msfs_glb_project").set("textures", json.dumps(entries))
+
+
+def texture_maps(entry, stack):
+    """Export maps of a texture set or tile, in the channel layout of the MSFS textures."""
+
+    def source(channel, name, components):
+        if channel is not None and not stack.has_channel(channel):
+            return None
+        kind = "documentMap" if channel is not None else "defaultMap"
+        return [{"srcMapType": kind, "srcMapName": name, "srcChannel": c} for c in components]
+
+    occlusion = source(Channel.AO, "ambientOcclusion", "L") or source(None, "white", "R")
+    roughness = source(Channel.Roughness, "roughness", "L")
+    metallic = source(Channel.Metallic, "metallic", "L")
+    color = source(Channel.BaseColor, "basecolor", "RGB")
+    if color and entry["alpha"]:
+        color += source(Channel.Opacity, "opacity", "L") or source(None, "white", "R")
+    normal = "Normal_DirectX" if entry["directX"] else "Normal_OpenGL"
+    layouts = {
+        "baseColor": color,
+        "comp": occlusion + roughness + metallic if roughness and metallic else None,
+        "normal": [
+            {"srcMapType": "virtualMap", "srcMapName": normal, "srcChannel": c} for c in "RGB"
+        ],
+        "emissive": source(Channel.Emissive, "emissive", "RGB"),
+    }
+    parameters = {
+        "fileFormat": "png",
+        "bitDepth": "8",
+        "dithering": False,
+        # The original outside of the UV islands too: hidden parts may use it
+        "paddingAlgorithm": "passthrough",
+    }
+    return {
+        entry["names"][key]: {
+            "fileName": entry["names"][key],
+            "channels": [{"destChannel": d, **c} for d, c in zip("RGBA", channels)],
+            "parameters": parameters,
+        }
+        for key, channels in layouts.items()
+        if channels and key in entry["names"]
+    }
+
+
+def export_config(entries, folder):
+    """Returns the export configuration and the names of textures several materials share."""
+    texture_sets = {item.original_name: item for item in textureset.all_texture_sets()}
+    config = {
+        "exportPath": folder,
+        "exportShaderParams": False,
+        "exportPresets": [],
+        "exportList": [],
+    }
+    written = set()
+    shared = []
+    # Transparent materials first: only they have the alpha of a texture shared with opaque ones
+    for entry in sorted(entries, key=lambda entry: not entry["alpha"]):
+        texture_set = texture_sets.get(entry["textureSet"])
+        if texture_set is None:
+            continue
+        maps = []
+        for name, export_map in texture_maps(entry, texture_set.all_stacks()[0]).items():
+            if name.lower() in written:
+                shared.append(name)
+            else:
+                written.add(name.lower())
+                maps.append(export_map)
+        if not maps:
+            continue
+        preset = f"msfs{len(config['exportPresets'])}"
+        config["exportPresets"].append({"name": preset, "maps": maps})
+        item = {"rootPath": texture_set.name, "exportPreset": preset}
+        if entry["udim"] is not None:
+            tile = entry["udim"] - 1001
+            item["filter"] = {"uvTiles": [[tile % 10, tile // 10]]}
+        config["exportList"].append(item)
+    return config, sorted(set(shared))
+
+
+def tint_nodes():
+    """Visible layers and effects that apply material factors."""
+    for texture_set in textureset.all_texture_sets():
+        for layer in layerstack.get_root_layer_nodes(texture_set.all_stacks()[0]):
+            if layer.get_name().startswith(TINT_LAYER):
+                nodes = [layer]
+            elif layer.get_name().startswith(IMPORTED_LAYER):
+                nodes = [e for e in layer.content_effects() if e.get_name() == IMPORTED_TINT_EFFECT]
+            else:
+                nodes = []
+            yield from (node for node in nodes if node.is_visible())
+
+
+def export_textures(config, widths):
+    """
+    widths: texture set name -> width of its files; the others have the resolution of their
+    texture set or tile. Returns the files written and the messages of failed exports.
+    """
+    files, problems = [], []
+    engine_enabled = application.engine_computations_status()
+    hidden = list(tint_nodes())
+    try:
+        for node in hidden:
+            node.set_visible(False)
+        application.enable_engine_computations(False)  # no viewport updates in between
+        for texture_set in textureset.all_texture_sets():
+            items = [i for i in config["exportList"] if i["rootPath"] == texture_set.name]
+            if items:
+                part = {**config, "exportList": items}
+                result = export_texture_set(part, texture_set, widths.get(texture_set.name))
+                files += [path for paths in result.textures.values() for path in paths]
+                if result.status != export.ExportStatus.Success:
+                    problems.append(f"{texture_set.name}: {result.message}")
+        return files, problems
+    finally:
+        for node in hidden:
+            node.set_visible(True)
+        application.enable_engine_computations(engine_enabled)
+
+
+def export_texture_set(config, texture_set, width):
+    """
+    A reopened project only holds the pixels inside of the UV islands, and exports padding
+    elsewhere. Other parts of the aircraft may use those areas. Exporting at another resolution
+    first makes Painter compute all pixels again. This has to be done for one texture set at a
+    time: when many are exported at once, the last ones can have padding again.
+    """
+    sizes = get_sizes(texture_set)
+    try:
+        set_width(texture_set, 128 if any(s.width == 256 for s in sizes.values()) else 256)
+        with tempfile.TemporaryDirectory(prefix="msfs_glb_export_") as folder:
+            export.export_project_textures({**config, "exportPath": folder})
+        if width is None:
+            set_sizes(texture_set, sizes)
+        else:
+            set_width(texture_set, min(width, MAX_TEXTURE_SET_WIDTH))
+            if width > MAX_TEXTURE_SET_WIDTH:
+                size = {"sizeLog2": width.bit_length() - 1}
+                config = {**config, "exportParameters": [{"parameters": size}]}
+        return export.export_project_textures(config)
+    finally:
+        set_sizes(texture_set, sizes)
+
+
+def get_sizes(texture_set):
+    """The resolution of the texture set (key None) and its tiles."""
+    tiles = texture_set.all_uv_tiles() if texture_set.has_uv_tiles() else []
+    return {None: texture_set.get_resolution(), **{tile: tile.get_resolution() for tile in tiles}}
+
+
+def set_sizes(texture_set, sizes):
+    own = {tile: size for tile, size in sizes.items() if tile and size != sizes[None]}
+    texture_set.set_resolution(sizes[None])
+    if texture_set.has_uv_tiles():
+        texture_set.reset_uvtiles_resolution(texture_set.all_uv_tiles())
+        texture_set.set_uvtiles_resolution(own)
+
+
+def set_width(texture_set, width):
+    size = texture_set.get_resolution()
+    height = width * size.height // size.width
+    set_sizes(texture_set, {None: textureset.Resolution(width, height)})
 
 
 def assign_shaders(glb, folder):
@@ -173,7 +576,10 @@ def alpha_test_shader():
     for shader in resource.search(f"u:shader n:{ALPHA_TEST_SHADER}"):
         if shader.identifier().name == ALPHA_TEST_SHADER:
             return shader.identifier().url()
-    raise LookupError(f"Painter's shader {ALPHA_TEST_SHADER} was not found.")
+    raise LookupError(
+        f"Painter's shader {ALPHA_TEST_SHADER} was not found. If Painter has just started, "
+        "wait until it has loaded its library."
+    )
 
 
 def import_decal_shader(folder):
@@ -197,7 +603,13 @@ def import_without_alpha(glb, index, folder):
 def create_project(path):
     """Creates the project; on_edition_entered finishes it once Painter has loaded the mesh."""
     glb = Glb(path)
-    settings = project.Settings(normal_map_format=project.NormalMapFormat.OpenGL)
+    if any(m.get("alphaMode") == "MASK" for m in glb.json.get("materials", [])):
+        alpha_test_shader()  # fails before there is a project
+    workflow = project.ProjectWorkflow
+    settings = project.Settings(
+        normal_map_format=project.NormalMapFormat.OpenGL,
+        project_workflow=workflow.UVTile if glb.udim_materials() else workflow.Default,
+    )
     project.create(mesh_file_path=path, settings=settings)
     _state["glb"] = glb
 
@@ -207,12 +619,21 @@ def on_edition_entered(_event):
     if glb is None:
         return  # a project not created by this plugin
     try:
+        remember_textures(glb)
         _state["folder"] = tempfile.mkdtemp(prefix="msfs_glb_project_")
+        udims = glb.udim_materials()
+        with layerstack.ScopedModification(TITLE):
+            for material in udims:
+                texture_set = textureset.TextureSet.from_name(material["name"])
+                fill_udim(glb, material, texture_set, _state["folder"])
         changed = fix_base_colors(glb, _state["folder"])
         shaders = assign_shaders(glb, _state["folder"])
-        log.info(f"{TITLE}: {shaders} transparent materials, {changed} base colors corrected.")
+        log.info(
+            f"{TITLE}: {len(udims)} UDIMs, {shaders} transparent materials, "
+            f"{changed} base colors corrected."
+        )
     except Exception as error:  # the project itself is usable
-        show_error(f"Transparent materials could not be set up.\n\n{error}")
+        show_error(f"The materials could not be set up completely.\n\n{error}")
 
 
 def on_project_closed(_event):
@@ -221,9 +642,9 @@ def on_project_closed(_event):
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def show_error(text):
-    log.error(f"{TITLE}: {text}")
-    QtWidgets.QMessageBox.warning(ui.get_main_window(), TITLE, text)
+def show_error(text, title=TITLE):
+    log.error(f"{title}: {text}")
+    QtWidgets.QMessageBox.warning(ui.get_main_window(), title, text)
 
 
 def on_action():
@@ -241,9 +662,115 @@ def on_action():
         show_error(f"The project could not be created.\n\n{error}")
 
 
+class ResolutionDialog(QtWidgets.QDialog):
+    """Asks for the export resolution of each texture set."""
+
+    def __init__(self, texture_sets, widths):
+        super().__init__(ui.get_main_window())
+        self.setWindowTitle(EXPORT_TITLE)
+        self.boxes = {}  # texture set name -> its combo box
+
+        rows = QtWidgets.QWidget()
+        form = QtWidgets.QFormLayout(rows)
+        for texture_set in texture_sets:
+            box = QtWidgets.QComboBox()
+            box.addItem(f"Same as texture set ({own_resolution(texture_set)})", None)
+            for width in EXPORT_RESOLUTIONS:
+                box.addItem(str(width), width)
+            box.setCurrentIndex(max(box.findData(widths.get(texture_set.name)), 0))
+            box.setFocusPolicy(QtCore.Qt.StrongFocus)
+            box.wheelEvent = lambda event: event.ignore()  # scrolls the list instead
+            self.boxes[texture_set.name] = box
+            form.addRow(texture_set.name, box)
+
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(rows)
+
+        all_box = QtWidgets.QComboBox()
+        all_box.addItems(["Same as texture set", *map(str, EXPORT_RESOLUTIONS)])
+        all_box.setPlaceholderText("Choose...")
+        all_box.setCurrentIndex(-1)
+        all_box.activated.connect(self.set_all)
+        all_row = QtWidgets.QFormLayout()
+        all_row.addRow("Set all to", all_box)
+
+        standard = QtWidgets.QDialogButtonBox.StandardButton
+        buttons = QtWidgets.QDialogButtonBox(standard.Ok | standard.Cancel)
+        buttons.button(standard.Ok).setText("Choose folder...")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addLayout(all_row)
+        layout.addWidget(scroll)
+        layout.addWidget(buttons)
+        self.resize(480, 600)
+
+    def set_all(self, index):
+        for box in self.boxes.values():
+            box.setCurrentIndex(index)
+
+    def widths(self):
+        """The chosen widths, without the texture sets that keep their own resolution."""
+        chosen = {name: box.currentData() for name, box in self.boxes.items()}
+        return {name: width for name, width in chosen.items() if width is not None}
+
+
+def own_resolution(texture_set):
+    sizes = get_sizes(texture_set)
+    if len(sizes) > 1:
+        del sizes[None]  # only the tiles have textures
+    widths = [size.width for size in sizes.values()]
+    return " to ".join(str(width) for width in sorted({min(widths), max(widths)}))
+
+
+def on_export_action():
+    metadata = project.Metadata("msfs_glb_project") if project.is_open() else None
+    entries = metadata and metadata.get("textures")
+    if not entries:
+        show_error(f'Open a project created with "{TITLE}" first.', EXPORT_TITLE)
+        return
+    config, shared = export_config(json.loads(entries), "")
+    exported = {item["rootPath"] for item in config["exportList"]}
+    texture_sets = [item for item in textureset.all_texture_sets() if item.name in exported]
+    dialog = ResolutionDialog(texture_sets, json.loads(metadata.get("resolutions") or "{}"))
+    if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+        return
+    widths = dialog.widths()
+    metadata.set("resolutions", json.dumps(widths))  # preselected the next time
+    folder = QtWidgets.QFileDialog.getExistingDirectory(ui.get_main_window(), EXPORT_TITLE)
+    if not folder:
+        return
+    try:
+        config["exportPath"] = folder
+        files = [f for names in export.list_project_textures(config).values() for f in names]
+        existing = [f for f in files if os.path.exists(f)]
+        if existing and not confirm(f"Overwrite {len(existing)} textures in\n{folder}?"):
+            return
+        written, problems = export_textures(config, widths)
+        text = "\n\n".join([f"{len(written)} textures written to\n{folder}", *problems])
+        if shared:
+            text += (
+                "\n\nUsed by several materials, written from the first one only:\n"
+                + "\n".join(shared)
+            )
+        QtWidgets.QMessageBox.information(ui.get_main_window(), EXPORT_TITLE, text)
+    except Exception as error:
+        show_error(f"The textures could not be exported.\n\n{error}", EXPORT_TITLE)
+
+
+def confirm(text):
+    buttons = QtWidgets.QMessageBox.StandardButton
+    answer = QtWidgets.QMessageBox.question(ui.get_main_window(), EXPORT_TITLE, text)
+    return answer == buttons.Yes
+
+
 def start_plugin():
-    _state["action"] = QtGui.QAction(f"{TITLE}...", triggered=on_action)
-    ui.add_action(ui.ApplicationMenu.File, _state["action"])
+    for title, callback in ((TITLE, on_action), (EXPORT_TITLE, on_export_action)):
+        action = QtGui.QAction(f"{title}...", triggered=callback)
+        ui.add_action(ui.ApplicationMenu.File, action)
+        _state["actions"].append(action)
     event.DISPATCHER.connect_strong(event.ProjectEditionEntered, on_edition_entered)
     event.DISPATCHER.connect_strong(event.ProjectClosed, on_project_closed)
 
@@ -251,8 +778,9 @@ def start_plugin():
 def close_plugin():
     event.DISPATCHER.disconnect(event.ProjectEditionEntered, on_edition_entered)
     event.DISPATCHER.disconnect(event.ProjectClosed, on_project_closed)
-    ui.delete_ui_element(_state["action"])
-    _state["action"] = None
+    for action in _state["actions"]:
+        ui.delete_ui_element(action)
+    _state["actions"].clear()
 
 
 if __name__ == "__main__":

@@ -264,23 +264,15 @@
                                 <div class="modelExport">
                                     <label class="label">Export for Substance Painter</label>
                                     <p class="textureFoldersInfo">
-                                        Saves the visible parts in their current pose as a .glb with one texture set per material, including ambient occlusion.
+                                        Saves the visible parts in their current pose as a .glb with one texture set per material or UDIM, including ambient occlusion.
                                         Open it in Painter with the plugin from the painter folder, which also corrects the colors of transparent materials.
                                     </p>
-                                    <b-field label="Max texture size">
-                                        <b-select v-model.number="painterTextureSize" v-bind:disabled="exporting" expanded>
-                                            <option v-bind:value="4096">4096</option>
-                                            <option v-bind:value="2048">2048</option>
-                                            <option v-bind:value="1024">1024</option>
-                                            <option v-bind:value="512">512</option>
-                                        </b-select>
-                                    </b-field>
                                     <p class="textureFoldersInfo" v-if="painterSummary">
-                                        {{ painterSummary.textureSets }} texture sets, {{ painterSummary.triangles.toLocaleString("en-US") }} triangles.
+                                        {{ painterSummary.materials.length }} materials, {{ painterSummary.triangles.toLocaleString("en-US") }} triangles.
                                         <span v-if="painterSummary.triangles > 10000000">Adobe recommends at most 10 million: hide the parts you don't want to paint.</span>
                                     </p>
-                                    <button class="button is-small is-rounded is-outlined" v-bind:disabled="exporting"
-                                        v-on:click="exportPainterRequested.next(painterTextureSize)">Export for Painter</button>
+                                    <button class="button is-small is-rounded is-outlined" v-bind:disabled="exporting || !painterSummary"
+                                        v-on:click="painterDialogOpened.next()">UDIMs and export…</button>
                                     <p class="packageStatus" v-if="painterStatus">{{ painterStatus }}</p>
                                 </div>
 
@@ -1239,6 +1231,10 @@
                         </b-tab-item>
 
                     </b-tabs>
+
+                    <painter-dialog v-if="painterDialogOpen && painterSummary" v-bind:udims="painterUdims" v-on:update:udims="painterUdimsChanged.next($event)" v-model:texture-size="painterTextureSize"
+                        v-bind:materials="painterSummary.materials" v-bind:exporting="exporting" v-bind:status="painterStatus"
+                        v-on:export="exportPainterRequested.next()" v-on:close="painterDialogOpen = false"></painter-dialog>
 
                     <!-- Texture viewer (Materials tab); main.js draws the pixels into #textureViewerCanvas -->
                     <div v-if="textureViewer.open" class="textureViewer" v-on:click.self="textureViewerChanged.next({ open: false })"

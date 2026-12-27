@@ -2,6 +2,7 @@ import { createApp } from "vue/dist/vue.cjs.js";
 import { Subject } from "rxjs";
 import "./sass.scss";
 import Buefy from "@ntohq/buefy-next";
+import { PainterDialog } from "./painter_dialog.js";
 
 // collapseActiveTab ids of the Animations, Inspector, Materials and Behavior tabs (index.html)
 const AnimationsTab = 3;
@@ -65,8 +66,12 @@ const appCreated = createApp({
             exportTextureSize: 0, // largest exported texture side, 0: as loaded
             exportStatus: "",
             exportPainterRequested: new Subject(),
+            painterDialogOpened: new Subject(),
+            painterUdimsChanged: new Subject(),
+            painterDialogOpen: false,
+            painterUdims: [], // materials combined into UDIMs (logic/udims.js)
             painterTextureSize: 4096,
-            painterSummary: undefined, // what the Painter export would contain: { textureSets, triangles }
+            painterSummary: undefined, // what the Painter export would contain: { materials, triangles }
             painterStatus: "",
             exporting: false,
             textureFolderAdd: new Subject(),
@@ -297,6 +302,7 @@ const appCreated = createApp({
             environmentVisiblePrefState: true
         };
     },
+    components: { PainterDialog },
     watch: {
         selectedAnimations: function (newValue) {
             this.selectedAnimationsChanged.next(newValue);
