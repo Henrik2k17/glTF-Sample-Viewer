@@ -1,0 +1,55 @@
+MSFS 2024 models in Substance 3D Painter
+Version: {{version}}
+
+This package takes an MSFS 2024 model or aircraft into Substance 3D Painter with its PBR textures
+already assigned, and exports the painted textures under their original file names.
+
+You need: Windows 10 or 11, Chrome or Edge, an internet connection (icons, fonts and lighting are
+loaded online) and Substance 3D Painter (tested with 12.2.1). Nothing else has to be installed.
+
+
+SET UP (ONCE)
+
+1. Extract the whole zip file to a folder.
+2. Double-click "Install Painter plugin.cmd".
+3. Start Painter and enable "msfs_glb_project" in the Python menu.
+
+Windows may warn about an unknown publisher for the .cmd files: choose More info > Run anyway.
+To install the plugin by hand, copy painter\msfs_glb_project.py to
+Documents\Adobe\Adobe Substance 3D Painter\python\plugins.
+
+
+1. EXPORT FROM THE VIEWER
+
+1. Double-click "Start viewer.cmd". The viewer opens in your browser. Keep the black window open
+   while you use it. Use Chrome or Edge: if another browser opens, copy the address into one of them.
+2. On the Models tab, switch to "MSFS package", choose "Open folder..." and select the package (the
+   folder with layout.json). Choose a preset, press Load, and choose a livery if there are any.
+   For a single model, drop the folder with its .gltf, .bin and textures onto the view.
+3. Untick the parts you don't want to paint. Fewer parts make Painter faster.
+4. Under "Export for Substance Painter", choose "UDIMs and export...". Combine materials into UDIMs
+   if you like, then export and save the .glb file.
+
+
+2. PAINT
+
+1. In Painter, choose File > New project from MSFS GLB... and select the .glb file. Don't use
+   File > New: it shows transparent parts such as decals and glass wrongly.
+2. Paint on the layers above "Imported textures".
+
+
+3. EXPORT THE TEXTURES
+
+Choose File > Export MSFS textures..., then a resolution for each texture set and a folder. You get
+PNG files with the original names in the layout MSFS uses: base color, COMP, normal and emissive.
+
+
+GOOD TO KNOW
+
+- Define UDIMs before the export. Painter can't add them to an existing project.
+- Hide parts of a large aircraft before the export: Adobe recommends at most 10 million triangles.
+- If the viewer is slow, turn on hardware acceleration in the browser's system settings.
+- The models you open stay on your PC, nothing is uploaded.
+- For an update, replace the whole folder and run "Install Painter plugin.cmd" again.
+
+The details are in painter\README.md.

@@ -8,6 +8,7 @@
   "scripts": {
     "preinstall": "cd ./glTF-Sample-Renderer && npm install && npm run build",
     "build": "cd ./glTF-Sample-Renderer && npm run build && cd .. && NODE_OPTIONS=--max-old-space-size=4096 rollup -c",
+    "bundle": "node bundle/bundle.mjs",
     "build:ui": "NODE_OPTIONS=--max-old-space-size=4096 rollup -c",
     "watch:ui": "NODE_OPTIONS=--max-old-space-size=4096 rollup -c -w",
     "watch:ui:fast": "SOURCEMAP=false NODE_OPTIONS=--max-old-space-size=4096 rollup -c -w",
