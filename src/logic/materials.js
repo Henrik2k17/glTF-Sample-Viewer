@@ -232,25 +232,39 @@ function getMaterialUsage(gltf) {
 }
 
 /**
- * Indices of the materials drawn by nodes that are not hidden with KHR_node_visibility
- * (themselves or by an ancestor).
+ * What is drawn, i.e. not hidden with KHR_node_visibility (itself or by an ancestor):
+ * { materials, nodes } as sets of indices. nodes also has the hidden joints of shown skinned
+ * meshes and the nodes above them, which still move the mesh.
  */
-function getShownMaterials(gltf, sceneIndex) {
-    const shown = new Set();
+function getShownParts(gltf, sceneIndex) {
+    const materials = new Set();
+    const nodes = new Set();
+    const skins = new Set();
     const visit = (nodeIndex) => {
         const node = gltf.nodes[nodeIndex];
         if (node === undefined || node.extensions?.KHR_node_visibility?.visible === false) {
             return;
         }
+        nodes.add(nodeIndex);
+        if (node.skin !== undefined) {
+            skins.add(node.skin);
+        }
         for (const primitive of gltf.meshes[node.mesh]?.primitives ?? []) {
             if (primitive.material !== undefined) {
-                shown.add(primitive.material);
+                materials.add(primitive.material);
             }
         }
         node.children.forEach(visit);
     };
     (gltf.scenes[sceneIndex]?.nodes ?? []).forEach(visit);
-    return shown;
+    for (const skin of skins) {
+        for (const joint of gltf.skins[skin]?.joints ?? []) {
+            for (let node = gltf.nodes[joint]; node !== undefined && !nodes.has(node.gltfObjectIndex); node = node.parentNode) {
+                nodes.add(node.gltfObjectIndex);
+            }
+        }
+    }
+    return { materials, nodes };
 }
 
 /**
@@ -298,7 +312,7 @@ function buildMaterialList(gltf, groupOf) {
 
 export {
     buildMaterialList,
-    getShownMaterials,
+    getShownParts,
     getChannelHints,
     getMaterialTextureSlots,
     getMaterialUsage

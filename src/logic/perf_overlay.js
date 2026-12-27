@@ -31,12 +31,15 @@ function textureBytes(gltf) {
 }
 
 class PerfOverlay {
-    constructor(parent) {
+    /** @param {boolean} softwareRendering the browser draws on the CPU, so there is no GPU time */
+    constructor(parent, softwareRendering = false) {
+        this.softwareRendering = softwareRendering;
         this.element = document.createElement("div");
         this.element.className = "perfOverlay";
         this.element.hidden = true;
         parent.appendChild(this.element);
         this.frames = [];
+        this.lastFrame = undefined;
         this.lastUpdate = 0;
         this.textureCache = { gltf: undefined, bytes: 0 };
     }
@@ -51,12 +54,21 @@ class PerfOverlay {
         return !this.element.hidden;
     }
 
-    /** Call after each renderFrame. */
-    recordFrame(profiler, time) {
+    /**
+     * Call after each renderFrame. behaviorTime: ms the viewer spent on MSFS animations and
+     * behavior codes before it, which the renderer's profiler doesn't see.
+     */
+    recordFrame(profiler, time, behaviorTime) {
         if (!this.visible || profiler.lastFrame === undefined) {
             return;
         }
-        this.frames.push({ time, frame: profiler.lastFrame });
+        const { cpu, sections } = profiler.lastFrame;
+        this.lastFrame = {
+            ...profiler.lastFrame,
+            cpu: cpu + behaviorTime,
+            sections: { ...sections, behaviors: behaviorTime }
+        };
+        this.frames.push({ time, frame: this.lastFrame });
     }
 
     /** Call every animation frame; updates the text a few times a second. */
@@ -67,12 +79,12 @@ class PerfOverlay {
         this.lastUpdate = time;
         this.frames = this.frames.filter((entry) => time - entry.time <= Window);
         const frames = this.frames.map((entry) => entry.frame);
-        const last = profiler.lastFrame;
+        const last = this.lastFrame;
         const average = (pick) =>
             frames.length === 0 ? pick(last ?? {}) : frames.reduce((sum, frame) => sum + (pick(frame) ?? 0), 0) / frames.length;
         const max = (pick) => (frames.length === 0 ? pick(last ?? {}) : Math.max(...frames.map(pick)));
 
-        const sections = ["prepare", "transforms", "skins", "draw", "helpers", "animation", "physics"]
+        const sections = ["behaviors", "prepare", "transforms", "skins", "draw", "helpers", "animation", "physics"]
             .map((name) => [name, average((frame) => frame.sections?.[name])])
             .filter(([, value]) => value >= 0.05)
             .map(([name, value]) => `${name} ${ms(value)}`);
@@ -87,7 +99,11 @@ class PerfOverlay {
         const nodes = gltf?.nodes.length ?? 0;
         const shownNodes = renderer.nodes?.length ?? 0;
         const dpr = window.devicePixelRatio || 1;
-        const gpu = profiler.gpuSupported === false ? "n/a" : `${ms(profiler.lastGpuMs)} ms`;
+        const gpu = this.softwareRendering
+            ? "not used (software rendering)"
+            : profiler.gpuSupported === false
+              ? "n/a"
+              : `${ms(profiler.lastGpuMs)} ms`;
 
         const lines = [
             `<b>${frames.length}</b> redraws/s · CPU <b>${ms(average((frame) => frame.cpu))} ms</b> (max ${ms(max((frame) => frame.cpu))}) · GPU ${gpu}`,

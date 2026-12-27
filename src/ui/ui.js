@@ -924,10 +924,11 @@ const appCreated = createApp({
                 duration: 4000
             });
         },
-        warn(message) {
+        warn(message, duration = 2000) {
             this.$buefy.toast.open({
                 message: message,
-                type: "is-warning"
+                type: "is-warning",
+                duration: duration
             });
         },
         error(message, duration = 5000) {

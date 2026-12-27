@@ -3,6 +3,9 @@
 
 import { collectSubtree } from "./inspector.js";
 
+// KHR_animation_pointer / ASOBO_property_animation target in a material
+const MaterialPointer = /^\/materials\/(\d+)\//;
+
 // "Fuselage_Door_L1_Handle" in group "Fuselage" -> "Door L1 Handle"
 function shortName(title, group) {
     const rest = group !== undefined && title.startsWith(group + "_") ? title.slice(group.length + 1) : title;
@@ -37,7 +40,7 @@ function buildMsfsAnimationEntries(gltf, fps) {
                 nodes.add(channel.target.node);
             }
             const pointer = channel.target?.extensions?.KHR_animation_pointer?.pointer;
-            const material = /^\/materials\/(\d+)\//.exec(pointer ?? "");
+            const material = MaterialPointer.exec(pointer ?? "");
             if (material) {
                 materials.add(Number(material[1]));
             }
@@ -95,4 +98,18 @@ function findAnimationsForNode(gltf, entries, nodeIndex) {
     return byMaterial.map((entry) => entry.index);
 }
 
-export { buildMsfsAnimationEntries, findAnimationsForNode, getAnimatedTargets };
+/**
+ * Whether an animation moves something drawn; shown: getShownParts() of the glTF. Targets
+ * other than nodes and materials count as shown.
+ */
+function isAnimationShown(animation, shown) {
+    return (animation?.channels ?? []).some(({ target }) => {
+        if (target?.node !== undefined) {
+            return shown.nodes.has(target.node);
+        }
+        const material = MaterialPointer.exec(target?.extensions?.KHR_animation_pointer?.pointer ?? "");
+        return material === null || shown.materials.has(Number(material[1]));
+    });
+}
+
+export { buildMsfsAnimationEntries, findAnimationsForNode, getAnimatedTargets, isAnimationShown };

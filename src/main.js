@@ -11,7 +11,7 @@ import {
 } from "./logic/inspector.js";
 import {
     buildMaterialList,
-    getShownMaterials,
+    getShownParts,
     getChannelHints,
     getMaterialTextureSlots,
     getMaterialUsage,
@@ -20,7 +20,7 @@ import { buildMaterialEditor, colorToHex, hexToLinear } from "./logic/msfs_mater
 import { readMaterial, writeMaterial, setMaterialType } from "./logic/msfs_material_model.js";
 import { xplaneAnimationDrivers } from "./logic/xplane_datarefs.js";
 import { materialForSource, replaceMaterialsInText, downloadText, writeFilesToDirectory } from "./logic/material_save.js";
-import { buildMsfsAnimationEntries, findAnimationsForNode, getAnimatedTargets } from "./logic/msfs_animations.js";
+import { buildMsfsAnimationEntries, findAnimationsForNode, getAnimatedTargets, isAnimationShown } from "./logic/msfs_animations.js";
 import { summarizeValidation } from "./logic/validation_summary.js";
 import { TextureFolders } from "./logic/texture_folders.js";
 import { BehaviorDefs } from "./logic/behavior_defs.js";
@@ -69,6 +69,20 @@ export default async () => {
     app.supportsFloatingPointFramebuffer =
         !!context.getExtension("EXT_color_buffer_half_float") ||
         !!context.getExtension("EXT_color_buffer_float");
+
+    // Browsers fall back to drawing on the CPU, e.g. with graphics acceleration switched off:
+    // everything works, but large models take most of a second per frame.
+    const rendererInfo = context.getExtension("WEBGL_debug_renderer_info");
+    const rendererName = String(context.getParameter(rendererInfo?.UNMASKED_RENDERER_WEBGL ?? context.RENDERER));
+    const softwareRendering = /swiftshader|basic render|llvmpipe|softpipe|\bwarp\b/i.test(rendererName);
+    if (softwareRendering) {
+        console.warn(`Software rendering: ${rendererName}`);
+        app.warn(
+            "This browser draws without the graphics card, so large models are very slow. " +
+                "Turn on graphics (hardware) acceleration in the browser's settings and restart it.",
+            30000
+        );
+    }
 
     const view = new GltfView(context);
     const resourceLoader = view.createResourceLoader();
@@ -400,6 +414,7 @@ export default async () => {
 
     // Only redraw glTF view upon user inputs, or when an animation is playing.
     let redraw = false;
+    let shownParts = { materials: new Set(), nodes: new Set() }; // see refreshShownParts
     const listenForRedraw = (stream) => stream.subscribe(() => (redraw = true));
 
     uiModel.scene.subscribe((scene) => (state.sceneIndex = scene !== -1 ? scene : undefined));
@@ -896,7 +911,7 @@ export default async () => {
                 shown: isShown(entry.wrapperNode)
             };
         });
-        refreshShownMaterials();
+        refreshShownParts();
         applyBehaviorVisibility(); // "hidden by a node above" states
         redraw = true;
     });
@@ -919,15 +934,15 @@ export default async () => {
         rows: [], // visibility rows
         animationRows: [],
         emissiveRows: [],
-        lastEmissiveRefresh: 0,
         // update entry id -> store.time the periodic update runs next
         nextUpdate: new Map(),
-        lastVariablesRefresh: 0,
         store: new VariableStore(),
         generation: 0,
         // animation entry id -> keyframe currently shown
         frames: new Map(),
         lastTick: undefined,
+        // the frame tick changed values the lists of the Behavior tab show
+        rowsStale: false,
         lastRowsRefresh: 0,
         // node index -> interaction entries whose mouse rect is that node
         interactionsByNode: new Map(),
@@ -1143,13 +1158,18 @@ export default async () => {
         });
     }
 
+    // The apply functions below return whether the view changed and only then ask for a redraw:
+    // update codes of large aircraft write some variable every frame. The frame tick calls them
+    // with refreshRows false, see refreshStaleBehaviorRows.
+
     /** Evaluates the visibility codes and shows / hides their nodes. */
-    function applyBehaviorVisibility() {
+    function applyBehaviorVisibility(refreshRows = true) {
         const data = behavior.data;
         if (data === undefined || state.gltf === undefined) {
-            return;
+            return false;
         }
         const results = evaluateVisibility(data, behavior.store);
+        let changed = false;
         for (const [nodeIndex, visible] of results) {
             const node = state.gltf.nodes[nodeIndex];
             if (node === undefined) {
@@ -1157,7 +1177,27 @@ export default async () => {
             }
             node.extensions ??= {};
             node.extensions.KHR_node_visibility ??= { visible: true };
-            node.extensions.KHR_node_visibility.visible = app.behaviorApply ? visible : true;
+            const shown = app.behaviorApply ? visible : true;
+            if (node.extensions.KHR_node_visibility.visible !== shown) {
+                node.extensions.KHR_node_visibility.visible = shown;
+                changed = true;
+            }
+        }
+        if (refreshRows) {
+            refreshBehaviorVisibilityRows();
+        }
+        if (changed) {
+            refreshShownParts();
+            redraw = true;
+        }
+        return changed;
+    }
+
+    /** The Visibility sub-tab rows. */
+    function refreshBehaviorVisibilityRows() {
+        const data = behavior.data;
+        if (data === undefined || state.gltf === undefined) {
+            return;
         }
         // hidden by a node above it (another code, or an attachment switched off in the Models tab)
         const hiddenAbove = (nodeIndex) => {
@@ -1189,8 +1229,31 @@ export default async () => {
                 codeTitle: `${entry.code}\n= ${entry.value}${entry.error ? "\n⚠ " + entry.error : ""}`
             };
         });
-        refreshShownMaterials();
-        redraw = true;
+    }
+
+    /** The variables and the rows of the shown sub-tab. */
+    function refreshBehaviorRows() {
+        behavior.rowsStale = false;
+        behavior.lastRowsRefresh = performance.now();
+        refreshBehaviorVariables();
+        switch (app.behaviorSubTab) {
+            case "visibility":
+                refreshBehaviorVisibilityRows();
+                break;
+            case "animations":
+                refreshBehaviorAnimationRows();
+                break;
+            case "emissive":
+                refreshBehaviorEmissiveRows();
+                break;
+        }
+    }
+
+    /** Per frame: shows what the tick changed in the Behavior tab, a few times a second while it is open. */
+    function refreshStaleBehaviorRows() {
+        if (behavior.rowsStale && app.behaviorOpen && performance.now() - behavior.lastRowsRefresh >= 250) {
+            refreshBehaviorRows();
+        }
     }
 
     // ---- update codes
@@ -1198,7 +1261,10 @@ export default async () => {
     // from the frame tick at their frequency (every frame without one). Their writes act like
     // clicks: L: variables, component variables (O:) and input events (B:).
 
-    /** Runs update codes; when they changed something, the codes are evaluated again. */
+    /**
+     * Runs update codes; when they changed something, the codes are evaluated again. Returns
+     * whether that changed the view.
+     */
     function runBehaviorUpdates(entries, apply = true) {
         const data = behavior.data;
         if (data === undefined || entries.length === 0) {
@@ -1215,17 +1281,14 @@ export default async () => {
         if (!result.changed) {
             return false;
         }
-        if (apply) {
-            const now = performance.now();
-            if (now - behavior.lastVariablesRefresh > 250) {
-                behavior.lastVariablesRefresh = now;
-                refreshBehaviorVariables();
-            }
-            applyBehaviorVisibility();
-            applyBehaviorAnimations(false);
-            applyBehaviorEmissive(undefined, false);
+        if (!apply) {
+            return false;
         }
-        return true;
+        behavior.rowsStale = true;
+        const visibilityChanged = applyBehaviorVisibility(false);
+        const animationsChanged = applyBehaviorAnimations(false, false);
+        const emissiveChanged = applyBehaviorEmissive(undefined, false);
+        return visibilityChanged || animationsChanged || emissiveChanged;
     }
 
     /** Per frame: the periodic update codes that are due. */
@@ -1261,10 +1324,10 @@ export default async () => {
     // scale also applies to the nodes below it that have no emissive code of their own.
 
     /** Evaluates the emissive codes (all, or the ones reading the clock) and applies them. */
-    function applyBehaviorEmissive(entries = undefined, forceRows = true) {
+    function applyBehaviorEmissive(entries = undefined, refreshRows = true) {
         const data = behavior.data;
         if (data === undefined || state.gltf === undefined) {
-            return;
+            return false;
         }
         const results = evaluateEmissive(data, behavior.store, entries ?? data.emissive);
         const scales = new Map();
@@ -1281,23 +1344,25 @@ export default async () => {
                 spread(nodeIndex, scale);
             }
         }
+        if (refreshRows) {
+            refreshBehaviorEmissiveRows();
+        }
+        const previous = state.nodeEmissiveScales;
+        if (scales.size === previous.size && [...scales].every(([node, scale]) => previous.get(node) === scale)) {
+            return false;
+        }
         state.nodeEmissiveScales = scales;
-        refreshBehaviorEmissiveRows(forceRows);
         redraw = true;
+        return true;
     }
 
-    /** The Emissive sub-tab rows (throttled when only clock codes changed). */
-    function refreshBehaviorEmissiveRows(force) {
+    /** The Emissive sub-tab rows. */
+    function refreshBehaviorEmissiveRows() {
         const data = behavior.data;
         if (data === undefined) {
             app.behaviorEmissive = [];
             return;
         }
-        const now = performance.now();
-        if (!force && (now - behavior.lastEmissiveRefresh < 250 || app.behaviorSubTab !== "emissive")) {
-            return;
-        }
-        behavior.lastEmissiveRefresh = now;
         app.behaviorEmissive = behavior.emissiveRows.map((row) => {
             const entry = data.emissive[row.id];
             let rowState = "shown";
@@ -1330,62 +1395,78 @@ export default async () => {
 
     // ---- animations
 
-    const behaviorAnimationEntry = (index) => app.msfsAnimations.find((entry) => entry.index === index);
-
     /**
-     * Evaluates the animation codes (all of them, or only the ones reading the clock) and moves
-     * the animations: at once when instant (first evaluation, or no lag), else at their lag in
-     * tickBehaviorAnimations.
+     * Evaluates the animation codes and moves the animations: at once when instant (first
+     * evaluation, or no lag), else at their lag in tickBehaviorAnimations.
      */
-    function applyBehaviorAnimations(instant, entries = undefined) {
+    function applyBehaviorAnimations(instant, refreshRows = true) {
         const data = behavior.data;
         if (data === undefined) {
-            return;
+            return false;
         }
-        evaluateAnimations(data, behavior.store, entries ?? data.animations);
-        if (instant || entries === undefined) {
-            for (const entry of entries ?? data.animations) {
-                if (instant || entry.lag <= 0 || !behavior.frames.has(entry.id)) {
-                    behavior.frames.set(entry.id, entry.target);
-                }
+        evaluateAnimations(data, behavior.store);
+        for (const entry of data.animations) {
+            if (instant || entry.lag <= 0 || !behavior.frames.has(entry.id)) {
+                behavior.frames.set(entry.id, entry.target);
             }
-            showBehaviorFrames(entries ?? data.animations);
         }
-        refreshBehaviorAnimationRows(true);
+        const changed = showBehaviorFrames(data.animations);
+        if (refreshRows) {
+            refreshBehaviorAnimationRows();
+        }
+        return changed;
     }
 
-    /** Sets the frames of the glTF animations the entries drive (frame overrides of the Animations tab). */
+    /**
+     * Sets the frames of the glTF animations the entries drive (frame overrides of the
+     * Animations tab). Returns whether something shown moved: e.g. the water of the A380's
+     * cabin always flows, also with the cabin hidden.
+     */
     function showBehaviorFrames(entries) {
         if (!app.behaviorAnimate || behavior.data === undefined) {
-            return;
+            return false;
+        }
+        // several codes can drive one animation: the last one counts
+        const driving = new Map();
+        for (const entry of entries) {
+            if (entry.animation !== undefined) {
+                driving.set(entry.animation, entry);
+            }
         }
         const indices = new Set(state.animationIndices);
         let added = false;
-        for (const entry of entries) {
-            if (entry.animation === undefined) {
-                continue;
-            }
-            const panelEntry = behaviorAnimationEntry(entry.animation);
+        let changed = false;
+        for (const [animation, entry] of driving) {
+            const panelEntry = findMsfsAnimation(animation);
             // the code's value runs over the behavior's Length, the sim plays that across the
             // whole glTF animation, whose keyframes may span another range (Length 100, 200 frames)
             let frame = behavior.frames.get(entry.id) ?? 0;
             if (panelEntry !== undefined && entry.length > 0) {
                 frame = panelEntry.minFrame + (frame / entry.length) * (panelEntry.maxFrame - panelEntry.minFrame);
             }
+            const time = frame / app.msfsFrameRate;
+            const active = indices.has(animation);
+            if (active && Object.is(state.animationTimeOverrides.get(animation), time)) {
+                continue;
+            }
+            changed ||= isAnimationShown(state.gltf.animations[animation], shownParts);
             if (panelEntry !== undefined) {
                 panelEntry.frame = frame;
                 panelEntry.active = true;
             }
-            state.animationTimeOverrides.set(entry.animation, frame / app.msfsFrameRate);
-            if (!indices.has(entry.animation)) {
-                indices.add(entry.animation);
+            state.animationTimeOverrides.set(animation, time);
+            if (!active) {
+                indices.add(animation);
                 added = true;
             }
         }
         if (added) {
             state.animationIndices = [...indices];
         }
-        redraw = true;
+        if (changed) {
+            redraw = true;
+        }
+        return changed;
     }
 
     /** Back to the rest pose for every animation the behaviors drove. */
@@ -1397,7 +1478,7 @@ export default async () => {
         const driven = new Set(data.animations.map((entry) => entry.animation).filter((index) => index !== undefined));
         for (const index of driven) {
             state.animationTimeOverrides.delete(index);
-            const panelEntry = behaviorAnimationEntry(index);
+            const panelEntry = findMsfsAnimation(index);
             if (panelEntry !== undefined) {
                 panelEntry.active = false;
                 panelEntry.frame = panelEntry.minFrame;
@@ -1421,14 +1502,15 @@ export default async () => {
         let changed = tickBehaviorUpdates();
         const clockedEmissive = data.emissive.filter((entry) => entry.timeDependent);
         if (clockedEmissive.length > 0) {
-            applyBehaviorEmissive(clockedEmissive, false);
-            changed = true;
+            behavior.rowsStale = true;
+            changed = applyBehaviorEmissive(clockedEmissive, false) || changed;
         }
         if (!app.behaviorAnimate || data.animations.length === 0) {
             return changed;
         }
         const clocked = data.animations.filter((entry) => entry.timeDependent);
         if (clocked.length > 0) {
+            behavior.rowsStale = true;
             evaluateAnimations(data, behavior.store, clocked);
         }
         const moved = [];
@@ -1456,27 +1538,17 @@ export default async () => {
         if (moved.length === 0) {
             return changed;
         }
-        showBehaviorFrames(moved);
-        // throttled while moving; the step that ends a movement always shows (codes reading the
-        // clock change every frame and only refresh throttled)
-        const lagged = moved.filter((entry) => !entry.timeDependent);
-        const arrived = lagged.length > 0 && lagged.every((entry) => behavior.frames.get(entry.id) === entry.target);
-        refreshBehaviorAnimationRows(arrived);
-        return true;
+        behavior.rowsStale = true;
+        return showBehaviorFrames(moved) || changed;
     }
 
-    /** The Animations sub-tab rows (throttled while animations move). */
-    function refreshBehaviorAnimationRows(force) {
+    /** The Animations sub-tab rows. */
+    function refreshBehaviorAnimationRows() {
         const data = behavior.data;
         if (data === undefined) {
             app.behaviorAnimations = [];
             return;
         }
-        const now = performance.now();
-        if (!force && (now - behavior.lastRowsRefresh < 250 || app.behaviorSubTab !== "animations")) {
-            return;
-        }
-        behavior.lastRowsRefresh = now;
         const format = (value) => (Number.isInteger(value) ? String(value) : value.toFixed(1));
         app.behaviorAnimations = behavior.animationRows.map((row) => {
             const entry = data.animations[row.id];
@@ -1503,10 +1575,7 @@ export default async () => {
         });
     }
 
-    app.$watch("behaviorSubTab", () => {
-        refreshBehaviorAnimationRows(true);
-        refreshBehaviorEmissiveRows(true);
-    });
+    app.$watch("behaviorSubTab", refreshBehaviorRows);
 
     app.behaviorVariableChanged.subscribe(({ key, value }) => {
         const variable = app.behaviorVariables.find((entry) => entry.key === key);
@@ -1526,7 +1595,7 @@ export default async () => {
             applyBehaviorAnimations(true);
         } else {
             releaseBehaviorAnimations();
-            refreshBehaviorAnimationRows(true);
+            refreshBehaviorAnimationRows();
         }
     });
     app.behaviorVariablesReset.subscribe(() => {
@@ -2138,7 +2207,7 @@ export default async () => {
         };
         app.materialsList = buildMaterialList(gltf, groupOf);
         app.materialsCollapsed = {};
-        refreshShownMaterials();
+        refreshShownParts();
         app.materialsFilter = "";
         app.materialEditedCount = 0;
         setHiddenMaterials([]);
@@ -2146,9 +2215,13 @@ export default async () => {
         selectMaterial(undefined);
     }
 
-    /** Materials of the parts not hidden with KHR_node_visibility (MSFS package toggles). */
-    function refreshShownMaterials() {
-        app.materialsShown = state.gltf === undefined ? [] : [...getShownMaterials(state.gltf, state.sceneIndex ?? 0)];
+    /** Nodes and materials of the parts not hidden with KHR_node_visibility (MSFS package toggles). */
+    function refreshShownParts() {
+        shownParts =
+            state.gltf === undefined
+                ? { materials: new Set(), nodes: new Set() }
+                : getShownParts(state.gltf, state.sceneIndex ?? 0);
+        app.materialsShown = [...shownParts.materials];
     }
 
     function setHiddenMaterials(indices) {
@@ -2671,7 +2744,8 @@ export default async () => {
         redraw = true;
     }
 
-    const findMsfsAnimation = (index) => app.msfsAnimations.find((entry) => entry.index === index);
+    // one entry per glTF animation, in the same order (buildMsfsAnimationEntries)
+    const findMsfsAnimation = (index) => app.msfsAnimations[index];
     const selectedMsfsEntries = () => app.msfsAnimationSelected.map(findMsfsAnimation).filter((entry) => entry !== undefined);
 
     function refreshMsfsAnimationHighlight() {
@@ -2796,7 +2870,7 @@ export default async () => {
     };
 
     // Performance overlay (Advanced Controls, or ?perf=1 in the URL)
-    const perfOverlay = new PerfOverlay(document.getElementById("canvasUI"));
+    const perfOverlay = new PerfOverlay(document.getElementById("canvasUI"), softwareRendering);
     app.$watch("showPerfOverlay", (visible) => {
         view.profiler.enabled = visible;
         perfOverlay.setVisible(visible);
@@ -2816,13 +2890,19 @@ export default async () => {
         const devicePixelRatio = window.devicePixelRatio || 1;
 
         redraw |= dragSmoother.tick();
+        const tickStart = performance.now();
         redraw |= advanceMsfsAnimations();
         redraw |= tickBehaviorAnimations();
+        refreshStaleBehaviorRows();
+        const tickTime = performance.now() - tickStart;
 
         // set the size of the drawingBuffer based on the size it's displayed.
         canvas.width = Math.floor(canvas.clientWidth * devicePixelRatio);
         canvas.height = Math.floor(canvas.clientHeight * devicePixelRatio);
-        redraw |= !state.animationTimer.paused && state.animationIndices.length > 0;
+        // animations with a time override hold that position, only the others follow the timer
+        redraw |=
+            !state.animationTimer.paused &&
+            state.animationIndices.some((index) => !state.animationTimeOverrides.has(index));
         redraw |= past.width != canvas.width || past.height != canvas.height;
         redraw |= state.needsRedraw;
 
@@ -2848,7 +2928,7 @@ export default async () => {
         if (redraw) {
             redraw = false;
             view.renderFrame(state, canvas.width, canvas.height);
-            perfOverlay.recordFrame(view.profiler, performance.now());
+            perfOverlay.recordFrame(view.profiler, performance.now(), tickTime);
         }
         perfOverlay.update(performance.now(), view.profiler, state, view.renderer, canvas);
 
