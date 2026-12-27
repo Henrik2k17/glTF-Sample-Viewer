@@ -57,6 +57,7 @@ function buildMsfsAnimationEntries(gltf, fps) {
             playing: false,
             direction: 1,
             active: false,
+            manual: false, // moved in the panel: MSFS behaviors leave it alone until it is reset
             nodes: [...nodes],
             materials: [...materials]
         };

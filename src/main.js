@@ -1438,6 +1438,9 @@ export default async () => {
         let changed = false;
         for (const [animation, entry] of driving) {
             const panelEntry = findMsfsAnimation(animation);
+            if (panelEntry?.manual) {
+                continue; // the Animations tab has priority
+            }
             // the code's value runs over the behavior's Length, the sim plays that across the
             // whole glTF animation, whose keyframes may span another range (Length 100, 200 frames)
             let frame = behavior.frames.get(entry.id) ?? 0;
@@ -1461,7 +1464,10 @@ export default async () => {
             }
         }
         if (added) {
-            state.animationIndices = [...indices];
+            // the last animation wins where several move the same node: the panel's stay last
+            const isManual = (index) => findMsfsAnimation(index)?.manual === true;
+            const all = [...indices];
+            state.animationIndices = [...all.filter((index) => !isManual(index)), ...all.filter(isManual)];
         }
         if (changed) {
             redraw = true;
@@ -1469,13 +1475,17 @@ export default async () => {
         return changed;
     }
 
-    /** Back to the rest pose for every animation the behaviors drove. */
+    /** Back to the rest pose for every animation the behaviors drove (not those moved in the Animations tab). */
     function releaseBehaviorAnimations() {
         const data = behavior.data;
         if (data === undefined || state.gltf === undefined) {
             return;
         }
-        const driven = new Set(data.animations.map((entry) => entry.animation).filter((index) => index !== undefined));
+        const driven = new Set(
+            data.animations
+                .map((entry) => entry.animation)
+                .filter((index) => index !== undefined && !findMsfsAnimation(index)?.manual)
+        );
         for (const index of driven) {
             state.animationTimeOverrides.delete(index);
             const panelEntry = findMsfsAnimation(index);
@@ -1561,6 +1571,9 @@ export default async () => {
             } else if (!app.behaviorAnimate) {
                 rowState = "hidden";
                 stateTitle = "Not applied (Drive animations is off)";
+            } else if (findMsfsAnimation(entry.animation)?.manual) {
+                rowState = "hidden";
+                stateTitle = "Not applied: moved in the Animations tab (reset it there to release it)";
             } else if (Math.abs(frame - entry.target) > 1e-6) {
                 rowState = "parent";
                 stateTitle = `Moving to keyframe ${format(entry.target)} (lag ${entry.lag})`;
@@ -2767,6 +2780,8 @@ export default async () => {
     function setMsfsFrame(entry, frame) {
         entry.frame = Math.min(entry.maxFrame, Math.max(entry.minFrame, frame));
         entry.active = true;
+        entry.manual = true;
+        behavior.rowsStale = true;
         applyMsfsAnimation(entry);
     }
 
@@ -2819,17 +2834,20 @@ export default async () => {
         }
     });
 
-    // indices undefined resets all animations
+    // indices undefined resets all animations: to the position of their behavior, or the rest pose
     uiModel.msfsAnimationReset.subscribe((indices) => {
         for (const entry of app.msfsAnimations) {
             if (indices === undefined || indices.includes(entry.index)) {
                 entry.playing = false;
                 entry.active = false;
+                entry.manual = false;
                 entry.direction = 1;
                 entry.frame = entry.minFrame;
                 applyMsfsAnimation(entry);
             }
         }
+        showBehaviorFrames(behavior.data?.animations ?? []);
+        behavior.rowsStale = true;
     });
 
     let lastMsfsTick = undefined;

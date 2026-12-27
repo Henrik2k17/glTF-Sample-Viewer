@@ -521,7 +521,7 @@
                                 <!-- MSFS models: animations are positioned by frame, like a sim variable drives them -->
                                 <template v-if="msfsAnimationMode">
                                     <label class="subtitle">MSFS Animations</label>
-                                    <p class="msfsAnimInfo">{{ msfsAnimations.length }} animations &middot; {{ msfsFrameRate }} fps &middot; untouched animations stay in their rest pose. Click a part in the view to find its animations, Ctrl/Shift-click to add more.</p>
+                                    <p class="msfsAnimInfo">{{ msfsAnimations.length }} animations &middot; {{ msfsFrameRate }} fps &middot; untouched animations follow their behavior (packages) or stay in their rest pose; moved ones hold until reset. Click a part in the view to find its animations, Ctrl/Shift-click to add more.</p>
 
                                     <!-- Control dock for the selected animation(s) -->
                                     <div class="msfsAnimDock">
@@ -548,7 +548,7 @@
                                                     / {{ selectedMsfsAnimations[0].maxFrame }}
                                                 </span>
                                                 <span class="msfsAnimDockFrame" v-else>{{ Math.round(msfsDockProgress * 100) }}%</span>
-                                                <button class="button is-small msfsAnimBtn msfsAnimResetBtn" title="Back to rest pose"
+                                                <button class="button is-small msfsAnimBtn msfsAnimResetBtn" title="Reset: back to its behavior or the rest pose"
                                                     v-on:click="msfsAnimationReset.next(msfsAnimationSelected)">&#8634;</button>
                                             </div>
                                             <input v-if="selectedMsfsAnimations.length === 1" type="range" class="msfsAnimSlider"
