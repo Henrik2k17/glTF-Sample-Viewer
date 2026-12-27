@@ -500,7 +500,8 @@ async function buildPresetTree(preset) {
     }
 
     // attached_objects.cfg of the preset, then recursively of every attachment
-    const readAttachedObjects = async (cfgPaths, stack) => {
+    // (host: that attachment, its merge_models merge into it; else into merge_to_model)
+    const readAttachedObjects = async (cfgPaths, stack, host = undefined) => {
         const children = [];
         for (const cfgPath of cfgPaths) {
             const cfg = await readCfg(files, cfgPath).catch(() => undefined);
@@ -513,7 +514,7 @@ async function buildPresetTree(preset) {
                     id: `i${nextId++}`,
                     kind: "merge",
                     name: baseName(file).replace(/\.gltf$/i, ""),
-                    model: (merge.get("merge_to_model") ?? "exterior").toLowerCase(),
+                    model: host?.model ?? (merge.get("merge_to_model") ?? "exterior").toLowerCase(),
                     gltfs: file ? [file] : [],
                     children: [],
                     problems: [],
@@ -595,7 +596,7 @@ async function buildPresetTree(preset) {
                     }
                 }
             }
-            item.children = await readAttachedObjects(cfgPaths, [...stack, root.toLowerCase()]);
+            item.children = await readAttachedObjects(cfgPaths, [...stack, root.toLowerCase()], item);
         }
         return item;
     };
@@ -707,8 +708,9 @@ const TopLevelArrays = [
 const PointerArrays = new Set(TopLevelArrays);
 
 // Images, textures and samplers that are equal are shared between the merged glTFs (many parts
-// use the same textures); everything else is appended with an index offset.
-const SharedArrays = new Set(["images", "samplers", "textures"]);
+// use the same textures), nodes with the same unique ID between the glTFs of one model (see
+// mapNodes); everything else is appended with an index offset.
+const SharedArrays = new Set(["images", "nodes", "samplers", "textures"]);
 
 /** Index offsets of everything a glTF appends to the merged one. */
 function offsetsOf(merged) {
@@ -763,6 +765,148 @@ function shareEntry(merged, shared, array, key, value) {
     return index;
 }
 
+const uniqueId = (object) => object?.extensions?.ASOBO_unique_id?.id;
+
+/** What a model's glTFs are merged into: its nodes by unique ID and animations by name so far. */
+const createDestination = () => ({ nodes: new Map(), idsByName: new Map(), animations: new Map() });
+
+/** Whether a node holds a mesh, camera, light, ... and not just a transform. */
+const hasObject = (node) =>
+    node.mesh !== undefined ||
+    node.camera !== undefined ||
+    Object.keys(node.extensions ?? {}).some((name) => name !== "ASOBO_unique_id");
+
+/**
+ * The sim merges the glTFs of a model (MergeModel, merge_model, livery models) by the unique ID
+ * of their nodes: a node the model already has is not added again, so that what hangs below it
+ * follows the model's animations. (SDK: Submodel Merging, The Merge Process)
+ * Where the sim gives up on a file, the difference is reported and the parts are still shown.
+ * @returns {object} map: merged index per node of the file; added: nodes to append;
+ *   isShared(index); finish(): moves children and objects of shared nodes to the model's nodes,
+ *   once the file's nodes are remapped
+ */
+function mapNodes(merged, json, destination, problems) {
+    const nodes = json.nodes ?? [];
+    const parents = [];
+    nodes.forEach((node, index) => node.children?.forEach((child) => (parents[child] = index)));
+    const sceneTargets = [];
+    (json.scenes ?? []).forEach((scene) => scene.nodes?.forEach((node) => (sceneTargets[node] = uniqueId(scene))));
+    const parentId = (index) =>
+        parents[index] !== undefined ? uniqueId(nodes[parents[index]]) : sceneTargets[index];
+
+    const map = [];
+    const added = [];
+    const first = merged.nodes.length;
+    const add = (node) => first + added.push(node) - 1;
+    const sharedNodes = [];
+    const isMerge = destination.nodes.size > 0;
+    nodes.forEach((node, index) => {
+        const id = uniqueId(node);
+        const known = id !== undefined ? destination.nodes.get(id) : undefined;
+        if (known === undefined) {
+            map[index] = add(node);
+            const sameName = destination.idsByName.get(node.name);
+            if (isMerge && sameName !== undefined && parents[index] === undefined && sceneTargets[index] === undefined) {
+                problems.push(
+                    `node "${node.name}" has the unique ID "${id}", in the model it merges into "${sameName}": ` +
+                        "not linked (as in the sim), its parts don't follow the model's animations"
+                );
+            }
+            return;
+        }
+        map[index] = known.index;
+        const parent = parentId(index);
+        if (parent !== undefined && parent !== known.parent) {
+            problems.push(
+                `node "${id}" is below "${parent}", in the model it merges into below "${known.parent ?? "the root"}": ` +
+                    "the sim does not merge this file"
+            );
+        }
+        const target = merged.nodes[known.index];
+        const isConflict = hasObject(node) && hasObject(target);
+        if (isConflict) {
+            problems.push(`node "${id}" has an object in both files: the sim does not merge this file`);
+        }
+        sharedNodes.push({ node, target, conflict: isConflict ? add({ name: node.name }) : undefined });
+    });
+    const isShared = (index) => map[index] < first;
+
+    // children by merged index; a shared child keeps its place in the model
+    for (const node of nodes) {
+        node.children = node.children?.filter((child) => !isShared(child)).map((child) => map[child]);
+    }
+    nodes.forEach((node, index) => {
+        const id = uniqueId(node);
+        if (id !== undefined && !destination.nodes.has(id)) {
+            destination.nodes.set(id, { index: map[index], parent: parentId(index) });
+        }
+        if (id !== undefined && node.name !== undefined && !destination.idsByName.has(node.name)) {
+            destination.idsByName.set(node.name, id);
+        }
+    });
+
+    const finish = () => {
+        for (const { node, target, conflict } of sharedNodes) {
+            if (node.children?.length > 0) {
+                (target.children ??= []).push(...node.children);
+            }
+            if (!hasObject(node)) {
+                continue;
+            }
+            const holder = conflict !== undefined ? merged.nodes[conflict] : target;
+            for (const key of ["mesh", "skin", "weights", "camera"]) {
+                if (node[key] !== undefined) {
+                    holder[key] = node[key];
+                }
+            }
+            const extensions = { ...node.extensions };
+            delete extensions.ASOBO_unique_id;
+            holder.extensions = { ...holder.extensions, ...extensions };
+            if (conflict !== undefined) {
+                (target.children ??= []).push(conflict);
+            }
+        }
+    };
+    return { map, added, isShared, finish };
+}
+
+/**
+ * Adds the channels of an animation to the model's animation with the same name. Targets that
+ * the model's animation already moves are left out, as in the sim.
+ */
+function mergeAnimation(target, source) {
+    const keyOf = (channel) =>
+        channel.target?.extensions?.KHR_animation_pointer?.pointer ?? `${channel.target?.node}/${channel.target?.path}`;
+    const property = "ASOBO_property_animation";
+    const offset = target.samplers?.length ?? 0;
+    const missing = (own, channels, key) => {
+        const taken = new Set((own ?? []).map(key));
+        return (channels ?? [])
+            .filter((channel) => !taken.has(key(channel)))
+            .map((channel) => ({ ...channel, sampler: channel.sampler + offset }));
+    };
+    const channels = missing(target.channels, source.channels, keyOf);
+    const propertyChannels = missing(
+        target.extensions?.[property]?.channels,
+        source.extensions?.[property]?.channels,
+        (channel) => channel.target
+    );
+    if (channels.length === 0 && propertyChannels.length === 0) {
+        return;
+    }
+    target.samplers = [...(target.samplers ?? []), ...(source.samplers ?? [])];
+    target.channels = [...(target.channels ?? []), ...channels];
+    if (propertyChannels.length > 0) {
+        target.extensions = {
+            ...target.extensions,
+            [property]: {
+                ...target.extensions?.[property],
+                channels: [...(target.extensions?.[property]?.channels ?? []), ...propertyChannels]
+            }
+        };
+    }
+}
+
 /**
  * Appends a glTF JSON to the merged glTF.
  * @param {object} merged
@@ -773,8 +917,9 @@ function shareEntry(merged, shared, array, key, value) {
  *   of shared entries
  * @returns {number[]} the merged indices of the glTF's scene root nodes
  */
-function appendGltf(merged, json, { sourcePath, textureFolders, resolvedImages, shared }) {
+function appendGltf(merged, json, { sourcePath, textureFolders, resolvedImages, shared, destination, problems }) {
     const o = offsetsOf(merged);
+    const nodes = mapNodes(merged, json, destination, problems);
     const add = (index, key) => (typeof index === "number" ? index + o[key] : index);
     const compiled = json.asset?.extensions?.ASOBO_asset_optimized !== undefined;
     const convention = json.asset?.extensions?.ASOBO_normal_map_convention?.tangent_space_convention;
@@ -813,7 +958,7 @@ function appendGltf(merged, json, { sourcePath, textureFolders, resolvedImages, 
         const key = JSON.stringify({ source: texture.source, sampler: texture.sampler, extensions: texture.extensions });
         return shareEntry(merged, shared, "textures", key, texture);
     });
-    const maps = { images: imageMap, samplers: samplerMap, textures: textureMap };
+    const maps = { images: imageMap, nodes: nodes.map, samplers: samplerMap, textures: textureMap };
     const mapIndex = (array, index) => (SharedArrays.has(array) ? maps[array][index] : index + o[array]);
 
     for (const accessor of json.accessors ?? []) {
@@ -867,7 +1012,6 @@ function appendGltf(merged, json, { sourcePath, textureFolders, resolvedImages, 
         }
     }
     for (const node of json.nodes ?? []) {
-        node.children = node.children?.map((child) => child + o.nodes);
         node.mesh = add(node.mesh, "meshes");
         node.skin = add(node.skin, "skins");
         node.camera = add(node.camera, "cameras");
@@ -882,8 +1026,8 @@ function appendGltf(merged, json, { sourcePath, textureFolders, resolvedImages, 
     }
     for (const skin of json.skins ?? []) {
         skin.inverseBindMatrices = add(skin.inverseBindMatrices, "accessors");
-        skin.skeleton = add(skin.skeleton, "nodes");
-        skin.joints = skin.joints?.map((joint) => joint + o.nodes);
+        skin.skeleton = nodes.map[skin.skeleton];
+        skin.joints = skin.joints?.map((joint) => nodes.map[joint]);
     }
     for (const animation of json.animations ?? []) {
         for (const sampler of animation.samplers ?? []) {
@@ -892,7 +1036,7 @@ function appendGltf(merged, json, { sourcePath, textureFolders, resolvedImages, 
         }
         for (const channel of animation.channels ?? []) {
             if (channel.target?.node !== undefined) {
-                channel.target.node += o.nodes;
+                channel.target.node = nodes.map[channel.target.node];
             }
             const pointer = channel.target?.extensions?.KHR_animation_pointer;
             if (pointer !== undefined) {
@@ -904,11 +1048,27 @@ function appendGltf(merged, json, { sourcePath, textureFolders, resolvedImages, 
         }
     }
 
+    // animations with the same name in several glTFs of a model are one animation
+    json.animations = json.animations?.filter((animation) => {
+        const known = destination.animations.get(animation.name);
+        if (known !== undefined) {
+            mergeAnimation(known, animation);
+        }
+        return known === undefined;
+    });
+    for (const animation of json.animations ?? []) {
+        if (animation.name !== undefined && !destination.animations.has(animation.name)) {
+            destination.animations.set(animation.name, animation);
+        }
+    }
+
     for (const key of TopLevelArrays) {
         if (!SharedArrays.has(key)) {
             merged[key].push(...(json[key] ?? []));
         }
     }
+    merged.nodes.push(...nodes.added);
+    nodes.finish();
     merged.extensions.KHR_lights_punctual.lights.push(...(json.extensions?.KHR_lights_punctual?.lights ?? []));
     merged.extensions.KHR_materials_variants.variants.push(
         ...(json.extensions?.KHR_materials_variants?.variants ?? [])
@@ -931,20 +1091,20 @@ function appendGltf(merged, json, { sourcePath, textureFolders, resolvedImages, 
     roots.targeted = [];
     const defaultScene = json.scene ?? 0;
     (json.scenes ?? []).forEach((scene, index) => {
-        const target = scene.extensions?.ASOBO_unique_id?.id;
-        const nodes = (scene.nodes ?? []).map((node) => node + o.nodes);
-        if (target) {
-            roots.targeted.push({ target, nodes });
-        } else if (index === defaultScene) {
-            roots.push(...nodes);
+        const target = uniqueId(scene);
+        const sceneNodes = (scene.nodes ?? []).filter((node) => !nodes.isShared(node)).map((node) => nodes.map[node]);
+        if (target && sceneNodes.length > 0) {
+            roots.targeted.push({ target, nodes: sceneNodes });
+        } else if (!target && index === defaultScene) {
+            roots.push(...sceneNodes);
         }
     });
     if (json.scenes === undefined || json.scenes.length === 0) {
         // no scene: all nodes that are nobody's child
         const children = new Set((json.nodes ?? []).flatMap((node) => node.children ?? []));
         (json.nodes ?? []).forEach((_, index) => {
-            if (!children.has(index)) {
-                roots.push(index + o.nodes);
+            if (!nodes.isShared(index) && !children.has(nodes.map[index])) {
+                roots.push(nodes.map[index]);
             }
         });
     }
@@ -1204,6 +1364,76 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
     const owner = []; // merged node index -> item that added it
     const sourceTextures = {}; // glTF path -> merged texture index per texture of the file
     const submodelParts = []; // { item, target, nodes, file }: scenes of submodels, see appendGltf
+    // A merge_model has the destination of the attachment or model it merges into.
+    const destinations = new Map();
+    const destinationOf = (item) => {
+        const host = item.kind === "merge" ? item.parent : item;
+        const key = host?.kind === "attachment" ? host.id : `model ${item.model}`;
+        if (!destinations.has(key)) {
+            destinations.set(key, createDestination());
+        }
+        return destinations.get(key);
+    };
+    const addGltf = async (item, gltfPath) => {
+        progress?.(done++, total);
+        const problem = await checkGltf(files, gltfPath);
+        if (problem !== undefined) {
+            item.problems.push(problem);
+            return;
+        }
+        let json;
+        try {
+            json = JSON.parse(await files.text(gltfPath));
+        } catch (error) {
+            item.problems.push(`${baseName(gltfPath)}: ${error.message}`);
+            return;
+        }
+        const missing = (json.buffers ?? []).filter(
+            (buffer) => buffer.uri !== undefined && !buffer.uri.startsWith("data:") &&
+                !files.has(joinPath(folderOf(gltfPath), decodeURIComponent(buffer.uri)))
+        );
+        if (missing.length > 0) {
+            item.problems.push(`${baseName(gltfPath)}: buffer ${missing[0].uri} not found`);
+            return;
+        }
+        const first = merged.nodes.length;
+        const resolvedImages = await resolveImages(json, item, gltfPath);
+        // the entry each material comes from (Materials tab groups by it) and its place in
+        // the source file (material editor: saving)
+        (json.materials ?? []).forEach((material, index) => {
+            material.extras = { ...material.extras, msfsPackageItem: item.id, msfsSource: { path: gltfPath, index } };
+        });
+        // the entry each animation comes from: behaviors drive the animations of their own model
+        for (const animation of json.animations ?? []) {
+            animation.extras = { ...animation.extras, msfsPackageItem: item.id };
+        }
+        const mergeProblems = [];
+        const roots = appendGltf(merged, json, {
+            sourcePath: files.url(gltfPath),
+            textureFolders: textureFoldersOf(item),
+            resolvedImages,
+            shared,
+            destination: destinationOf(item),
+            problems: mergeProblems
+        });
+        item.problems.push(...mergeProblems.map((problem) => `${baseName(gltfPath)}: ${problem}`));
+        for (let node = first; node < merged.nodes.length; node++) {
+            owner[node] = item;
+        }
+        sourceTextures[gltfPath] = roots.textureMap;
+        for (const { target, nodes } of roots.targeted) {
+            submodelParts.push({ item, target, nodes, file: baseName(gltfPath) });
+        }
+        // one node per file when an item has several (template + merged models)
+        const wrapper = merged.nodes[item.wrapperNode];
+        if (roots.length > 0 && item.gltfs.length + item.liveryGltfs.length > 1) {
+            merged.nodes.push({ name: baseName(gltfPath), children: roots });
+            owner[merged.nodes.length - 1] = item;
+            wrapper.children.push(merged.nodes.length - 1);
+        } else {
+            wrapper.children.push(...roots);
+        }
+    };
     for (const item of all) {
         // A model's own node is the root of everything in that model, so hiding it hides all
         // attachments of the model too.
@@ -1235,62 +1465,14 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
         }
         owner[item.wrapperNode] = item;
 
-        const textureFolders = textureFoldersOf(item);
-        const gltfPaths = [...item.gltfs, ...item.liveryGltfs];
-        for (const gltfPath of gltfPaths) {
-            progress?.(done++, total);
-            const problem = await checkGltf(files, gltfPath);
-            if (problem !== undefined) {
-                item.problems.push(problem);
-                continue;
-            }
-            let json;
-            try {
-                json = JSON.parse(await files.text(gltfPath));
-            } catch (error) {
-                item.problems.push(`${baseName(gltfPath)}: ${error.message}`);
-                continue;
-            }
-            const missing = (json.buffers ?? []).filter(
-                (buffer) => buffer.uri !== undefined && !buffer.uri.startsWith("data:") &&
-                    !files.has(joinPath(folderOf(gltfPath), decodeURIComponent(buffer.uri)))
-            );
-            if (missing.length > 0) {
-                item.problems.push(`${baseName(gltfPath)}: buffer ${missing[0].uri} not found`);
-                continue;
-            }
-            const first = merged.nodes.length;
-            const resolvedImages = await resolveImages(json, item, gltfPath);
-            // the entry each material comes from (Materials tab groups by it) and its place in
-            // the source file (material editor: saving)
-            (json.materials ?? []).forEach((material, index) => {
-                material.extras = { ...material.extras, msfsPackageItem: item.id, msfsSource: { path: gltfPath, index } };
-            });
-            // the entry each animation comes from: behaviors drive the animations of their own model
-            for (const animation of json.animations ?? []) {
-                animation.extras = { ...animation.extras, msfsPackageItem: item.id };
-            }
-            const roots = appendGltf(merged, json, {
-                sourcePath: files.url(gltfPath),
-                textureFolders,
-                resolvedImages,
-                shared
-            });
-            for (let node = first; node < merged.nodes.length; node++) {
-                owner[node] = item;
-            }
-            sourceTextures[gltfPath] = roots.textureMap;
-            for (const { target, nodes } of roots.targeted) {
-                submodelParts.push({ item, target, nodes, file: baseName(gltfPath) });
-            }
-            // one node per file when an item has several (template + merged models)
-            if (gltfPaths.length > 1) {
-                merged.nodes.push({ name: baseName(gltfPath), children: roots });
-                owner[merged.nodes.length - 1] = item;
-                wrapper.children.push(merged.nodes.length - 1);
-            } else {
-                wrapper.children.push(...roots);
-            }
+        for (const gltfPath of item.gltfs) {
+            await addGltf(item, gltfPath);
+        }
+    }
+    // the sim merges a livery's models after the model's own
+    for (const item of all) {
+        for (const gltfPath of item.liveryGltfs) {
+            await addGltf(item, gltfPath);
         }
     }
     progress?.(total, total);
@@ -1315,29 +1497,35 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
     };
     for (const item of all) {
         if (item.kind === "merge" || (item.kind === "attachment" && item.node === undefined)) {
-            setParent(item.wrapperNode, modelRoot(item.model));
+            const host = item.kind === "merge" && item.parent?.kind === "attachment" ? item.parent.wrapperNode : undefined;
+            setParent(item.wrapperNode, host ?? modelRoot(item.model));
         }
     }
-    // Submodel scenes: below the node named like the scene, looked up in the item's own nodes
-    // first, then in its model.
-    const nodeMatches = (index, wanted) =>
-        merged.nodes[index].name?.toLowerCase() === wanted ||
-        merged.nodes[index].extensions?.ASOBO_unique_id?.id?.toLowerCase() === wanted;
+    // Submodel scenes: below the node with the scene's unique ID (or else that name), looked up in
+    // what the item merges into first, then in its whole model.
+    const hasId = (index, wanted) => uniqueId(merged.nodes[index])?.toLowerCase() === wanted;
+    const hasName = (index, wanted) => merged.nodes[index].name?.toLowerCase() === wanted;
     for (const { item, target, nodes, file } of submodelParts) {
         const wanted = target.toLowerCase();
         const own = new Set(nodes);
-        const isCandidate = (index) => !own.has(index) && nodeMatches(index, wanted) && !nodes.some((node) => isInside(index, node));
-        let parent = undefined;
-        for (let index = 0; index < merged.nodes.length && parent === undefined; index++) {
-            if (owner[index] === item && isCandidate(index)) {
-                parent = index;
-            }
-        }
-        for (let index = 0; index < merged.nodes.length && parent === undefined; index++) {
-            if (owner[index] !== undefined && modelOf(owner[index]) === item.model && isCandidate(index)) {
-                parent = index;
-            }
-        }
+        const isMergedWith = (other) => destinationOf(other) === destinationOf(item);
+        const isSameModel = (other) => modelOf(other) === item.model;
+        const find = (isEligible, matches) => {
+            const found = merged.nodes.findIndex(
+                (_, index) =>
+                    owner[index] !== undefined &&
+                    isEligible(owner[index]) &&
+                    !own.has(index) &&
+                    matches(index, wanted) &&
+                    !nodes.some((node) => isInside(index, node))
+            );
+            return found >= 0 ? found : undefined;
+        };
+        let parent =
+            find(isMergedWith, hasId) ??
+            find(isMergedWith, hasName) ??
+            find(isSameModel, hasId) ??
+            find(isSameModel, hasName);
         if (parent === undefined) {
             item.problems.push(`${file}: node "${target}" for its submodel parts not found`);
             parent = item.wrapperNode;

@@ -314,7 +314,7 @@ async function buildBehaviors(preset, items, nodes, animations = [], progress = 
 
 /**
  * Name -> merged node index for the nodes an item brought in (its glTFs). Other attachments
- * placed below its nodes are left out; a model also owns the models merged into it.
+ * placed below its nodes are left out; it also owns the models merged into it.
  */
 function nodesOfItem(item, nodes, wrappers) {
     const byName = new Map();
@@ -344,7 +344,9 @@ function nodesOfItem(item, nodes, wrappers) {
     return byName;
 }
 
-const ownsMerge = (item, other) => item.kind === "model" && other.kind === "merge" && other.model === item.model;
+const ownsMerge = (item, other) =>
+    other.kind === "merge" &&
+    (other.parent?.kind === "attachment" ? other.parent === item : item.kind === "model" && other.model === item.model);
 
 /** Lower-case name -> merged animation index for the animations of an item's glTFs. */
 function animationsOfItem(item, animations, itemsById) {
