@@ -1083,6 +1083,16 @@ input:invalid {
     border-bottom: 1px solid #3a3a3a;
     &:hover { background: #2f2f2f; }
 }
+.materialType {
+    display: flex;
+    align-items: center;
+    gap: 0.4em;
+    padding: 1px 4px;
+    font-size: 13px;
+    cursor: pointer;
+    input { accent-color: #87c540; }
+    &:hover { background: #2f2f2f; }
+}
 .materialGroupName {
     flex: 1;
     min-width: 0;

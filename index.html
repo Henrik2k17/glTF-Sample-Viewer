@@ -809,6 +809,16 @@
                                     @click="collapseActiveTab($event, 8)">
                                 <h2 class="title is-spaced" style="margin-bottom: 0.5em;">Materials</h2>
                                 <p class="inspectorInfo">{{ visibleMaterials.length }} of {{ materialsList.length }} materials &middot; click a part in the view to select its material, Alt+click to hide it</p>
+                                <details class="inspectorSummary" open v-if="materialTypes.length > 0">
+                                    <summary>Material types ({{ materialTypes.length }})</summary>
+                                    <label class="materialType" v-for="type in materialTypes" v-bind:key="type.name"
+                                        v-bind:title="type.name === 'Invisible' ? 'Show the invisible and collision meshes (same as the switch in the Advanced Controls)' : 'Show the parts with materials of this type'">
+                                        <input type="checkbox" v-bind:checked="type.shown === type.count" v-bind:indeterminate="type.shown > 0 && type.shown < type.count"
+                                            v-on:change="setMaterialTypeShown(type.name, $event.target.checked)">
+                                        <span class="materialGroupName">{{ type.name }}</span>
+                                        <span class="materialCount">{{ type.shown === type.count ? type.count : type.shown + ' of ' + type.count }}</span>
+                                    </label>
+                                </details>
                                 <div class="inspectorToolbar">
                                     <input class="input is-small" type="search" placeholder="Filter by name, type or texture file" v-model="materialsFilter">
                                     <button v-if="materialsHidden.length > 0" class="button is-small is-rounded is-outlined"

@@ -3,6 +3,7 @@ import { Subject } from "rxjs";
 import "./sass.scss";
 import Buefy from "@ntohq/buefy-next";
 import { LiveryDialog } from "./livery_dialog.js";
+import { MaterialTypes } from "../logic/msfs_material_model.js";
 import { PainterDialog } from "./painter_dialog.js";
 
 // collapseActiveTab ids of the Animations, Inspector, Materials and Behavior tabs (index.html)
@@ -435,14 +436,33 @@ const appCreated = createApp({
         materialsSelectedRow() {
             return this.materialsList.find((row) => row.index === this.materialsSelected);
         },
+        // Without those of hidden parts, unless they are to be listed too
+        listedMaterials() {
+            if (!this.materialsVisibleOnly) {
+                return this.materialsList;
+            }
+            const shown = new Set(this.materialsShown);
+            return this.materialsList.filter((row) => shown.has(row.index));
+        },
         visibleMaterials() {
             const filter = this.materialsFilter.trim().toLowerCase();
-            const shown = this.materialsVisibleOnly ? new Set(this.materialsShown) : undefined;
-            return this.materialsList.filter(
+            return this.listedMaterials.filter(
                 (row) =>
-                    (shown === undefined || shown.has(row.index)) &&
-                    (filter === "" || row.search.includes(filter) || String(row.index) === filter)
+                    filter === "" ||
+                    row.search.includes(filter) ||
+                    row.type?.toLowerCase().includes(filter) ||
+                    String(row.index) === filter
             );
+        },
+        // The MSFS types of the listed materials, in the order of the 3ds Max material
+        materialTypes() {
+            const hidden = new Set(this.materialsHidden);
+            return MaterialTypes.map((name) => {
+                const rows = this.listedMaterials.filter((row) => row.type === name);
+                const drawn = name !== "Invisible" || this.showMsfsInvisibleMaterials;
+                const shown = drawn ? rows.filter((row) => !hidden.has(row.index)).length : 0;
+                return { name, count: rows.length, shown };
+            }).filter(({ count }) => count > 0);
         },
         // The list as displayed: material rows, under group headers when rows have a group
         materialDisplayRows() {
@@ -872,6 +892,17 @@ const appCreated = createApp({
         setMaterialHidden(index, hidden) {
             const others = this.materialsHidden.filter((other) => other !== index);
             this.materialHiddenChanged.next(hidden ? [...others, index] : others);
+        },
+        // Shows or hides all materials of an MSFS type, also those of parts that are hidden now
+        setMaterialTypeShown(type, shown) {
+            if (type === "Invisible") {
+                // drawn or not by the switch in the Advanced Controls
+                this.showMsfsInvisibleMaterials = shown;
+                this.showMsfsInvisibleMaterialsChanged.next(shown);
+            }
+            const indices = this.materialsList.filter((row) => row.type === type).map((row) => row.index);
+            const others = this.materialsHidden.filter((index) => !indices.includes(index));
+            this.materialHiddenChanged.next(shown || type === "Invisible" ? others : [...others, ...indices]);
         },
         // Material editor spinners (3ds Max style): rounded display, range clamp, arrow steps
         formatMaxNumber(field) {

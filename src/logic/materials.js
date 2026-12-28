@@ -268,11 +268,12 @@ function getShownParts(gltf, sceneIndex) {
 }
 
 /**
- * Rows for the material list: [{index, name, badges, missing, nodeCount, textureCount, group}]
+ * Rows for the material list: [{index, name, type, badges, missing, nodeCount, textureCount, group}]
  * @param {(material) => {key, label, order} | undefined} [groupOf] optional grouping (MSFS
  *   packages: the attachment a material comes from)
+ * @param {(index: number) => string | undefined} [typeOf] the MSFS material type
  */
-function buildMaterialList(gltf, groupOf) {
+function buildMaterialList(gltf, groupOf, typeOf) {
     const usage = getMaterialUsage(gltf);
     // The renderer appends a default material for primitives without one; list it only if used.
     const defaultIndex = gltf.materials.length - 1;
@@ -296,7 +297,8 @@ function buildMaterialList(gltf, groupOf) {
             return {
                 index,
                 name,
-                // for the filter: material name, MSFS type and texture file names
+                type: typeOf?.(index),
+                // for the filter: material name, MSFS code and texture file names
                 search: [name, code ?? "", ...slots.map((slot) => slot.file)]
                     .join(" ")
                     .toLowerCase(),

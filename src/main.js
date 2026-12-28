@@ -17,7 +17,7 @@ import {
     getMaterialUsage,
 } from "./logic/materials.js";
 import { buildMaterialEditor, colorToHex, hexToLinear } from "./logic/msfs_material_editor.js";
-import { readMaterial, writeMaterial, setMaterialType } from "./logic/msfs_material_model.js";
+import { detectMaterialType, readMaterial, writeMaterial, setMaterialType } from "./logic/msfs_material_model.js";
 import { xplaneAnimationDrivers } from "./logic/xplane_datarefs.js";
 import { materialForSource, replaceMaterialsInText, downloadText, writeFilesToDirectory } from "./logic/material_save.js";
 import { buildMsfsAnimationEntries, findAnimationsForNode, getAnimatedTargets, isAnimationShown } from "./logic/msfs_animations.js";
@@ -2237,7 +2237,12 @@ export default async () => {
             }
             return { key: item.id, label: names.join(" › "), order: order.get(item.id) ?? 0 };
         };
-        app.materialsList = buildMaterialList(gltf, groupOf);
+        const isMsfs = isMsfsGltf(gltf);
+        const typeOf = (index) => {
+            const json = gltf.sourceMaterialsJson?.[index];
+            return json && detectMaterialType(json, isMsfs); // none: the renderer's default material
+        };
+        app.materialsList = buildMaterialList(gltf, groupOf, typeOf);
         app.materialsCollapsed = {};
         refreshShownParts();
         app.materialsFilter = "";
@@ -2359,6 +2364,13 @@ export default async () => {
     const materialModel = (index) =>
         materialDocs.get(index)?.model ?? readMaterial(loadedMaterialJson(index), isMsfsGltf(state.gltf));
 
+    /** The material's type in the list, after an edit. */
+    function refreshMaterialType(index) {
+        if (isMsfsGltf(state.gltf)) {
+            app.materialsList.find((row) => row.index === index).type = materialModel(index).type;
+        }
+    }
+
     // Package materials can only use textures of their own file (saving maps the indices back).
     function sourceTexturesOf(index) {
         const path = loadedMaterialJson(index)?.extras?.msfsSource?.path;
@@ -2417,6 +2429,7 @@ export default async () => {
             forgetUndoneEdits(doc);
             await view.replaceMaterial(state, index, writeMaterial(doc.model));
             materialUsage = getMaterialUsage(state.gltf);
+            refreshMaterialType(index);
             if (app.materialsSelected === index) {
                 refreshMaterialDetails();
             }
@@ -2872,6 +2885,7 @@ export default async () => {
             if (materialDocs.has(index)) {
                 materialDocs.delete(index);
                 await view.replaceMaterial(state, index, loadedMaterialJson(index));
+                refreshMaterialType(index);
             }
             for (const { bound } of materialSlots) {
                 if (bound !== undefined) bound.debugDisabled = false;
