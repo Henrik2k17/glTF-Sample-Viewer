@@ -269,13 +269,51 @@ class UIModel {
     }
 }
 
+/** Skips files and folders that can't be read. The library stops at the first one, without a result. */
+class Dropzone extends SimpleDropzone {
+    async _loadNextEntry(files, entries) {
+        const failed = [];
+        const queue = [...entries];
+        while (queue.length > 0) {
+            const entry = queue.pop();
+            try {
+                if (entry.isFile) {
+                    files.set(entry.fullPath, await new Promise((resolve, reject) => entry.file(resolve, reject)));
+                    continue;
+                }
+                const reader = entry.createReader();
+                let batch; // a folder is listed in parts, the last one is empty
+                do {
+                    batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+                    queue.push(...batch);
+                } while (batch.length > 0);
+            } catch {
+                failed.push(entry.fullPath);
+            }
+        }
+        this._emit("drop", { files, failed });
+    }
+}
+
 const getInputObservables = (inputElement, app) => {
     const observables = {};
 
     const droppedFiles = new Observable((subscriber) => {
-        const dropZone = new SimpleDropzone(inputElement, inputElement);
-        dropZone.on("drop", ({ files }) => {
+        const dropZone = new Dropzone(inputElement, inputElement);
+        dropZone.on("drop", ({ files, failed = [] }) => {
             app.showDropDownOverlay = false;
+            if (failed.length > 0) {
+                console.info("Dropped files that can't be read:", failed);
+            }
+            // <texture>.ktx2.json: only the simulator uses these
+            const missing = failed.filter((path) => !/\.ktx2\.json$/i.test(path));
+            if (missing.length > 0) {
+                app.warn(
+                    `${missing.length} files could not be read and were left out. ` +
+                        "Windows paths of 260 characters or more are a common reason: move the folder to a shorter path.",
+                    10000
+                );
+            }
             subscriber.next(Array.from(files.entries()));
         });
         dropZone.on("droperror", () => {
