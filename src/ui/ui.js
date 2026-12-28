@@ -153,7 +153,7 @@ const appCreated = createApp({
             emissiveMultiplierDefault: 0.00537,
             emissiveMultiplier: 0.00537,
             showMsfsColliders: true,
-            showMsfsLights: true,
+            showMsfsLights: false,
             frustumCulling: true,
             // performance overlay on the canvas (logic/perf_overlay.js)
             showPerfOverlay: false,
