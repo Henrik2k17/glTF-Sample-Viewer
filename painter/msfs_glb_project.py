@@ -12,6 +12,8 @@ original materials per tile (extras.msfsTiles). The plugin gives its texture set
 "Export MSFS textures" writes the textures back under the names of the files they came from.
 """
 
+import contextlib
+import filecmp
 import json
 import os
 import re
@@ -44,6 +46,8 @@ _state = {"actions": [], "glb": None, "folder": None}
 
 EXPORT_RESOLUTIONS = (512, 1024, 2048, 4096, 8192)
 MAX_TEXTURE_SET_WIDTH = 4096  # Painter's limit; only files can be larger
+PADDING_PER_PIXEL = 16 / 8192  # of a texture's width, as in PMDG's own textures
+MIN_PADDING = 4  # one block of a compressed texture
 
 # Layers and effects that show a material's color factors. The sim applies those itself, so they
 # are hidden while textures are exported.
@@ -415,7 +419,8 @@ def texture_maps(entry, stack):
         "fileFormat": "png",
         "bitDepth": "8",
         "dithering": False,
-        # The original outside of the UV islands too: hidden parts may use it
+        # The original outside of the UV islands too: hidden parts may use it. What was painted at
+        # the border of an island is padded afterwards, see pad_painted_borders.
         "paddingAlgorithm": "passthrough",
     }
     return {
@@ -481,6 +486,18 @@ def tint_nodes():
             yield from (node for node in nodes if node.is_visible())
 
 
+@contextlib.contextmanager
+def hidden(nodes):
+    """Hides visible layers or effects for a while."""
+    try:
+        for node in nodes:
+            node.set_visible(False)
+        yield
+    finally:
+        for node in nodes:
+            node.set_visible(True)
+
+
 def export_textures(config, widths):
     """
     widths: texture set name -> width of its files; the others have the resolution of their
@@ -488,23 +505,19 @@ def export_textures(config, widths):
     """
     files, problems = [], []
     engine_enabled = application.engine_computations_status()
-    hidden = list(tint_nodes())
     try:
-        for node in hidden:
-            node.set_visible(False)
-        application.enable_engine_computations(False)  # no viewport updates in between
-        for texture_set in textureset.all_texture_sets():
-            items = [i for i in config["exportList"] if i["rootPath"] == texture_set.name]
-            if items:
-                part = {**config, "exportList": items}
-                result = export_texture_set(part, texture_set, widths.get(texture_set.name))
-                files += [path for paths in result.textures.values() for path in paths]
-                if result.status != export.ExportStatus.Success:
-                    problems.append(f"{texture_set.name}: {result.message}")
+        with hidden(list(tint_nodes())):
+            application.enable_engine_computations(False)  # no viewport updates in between
+            for texture_set in textureset.all_texture_sets():
+                items = [i for i in config["exportList"] if i["rootPath"] == texture_set.name]
+                if items:
+                    part = {**config, "exportList": items}
+                    result = export_texture_set(part, texture_set, widths.get(texture_set.name))
+                    files += exported_files(result)
+                    if result.status != export.ExportStatus.Success:
+                        problems.append(f"{texture_set.name}: {result.message}")
         return files, problems
     finally:
-        for node in hidden:
-            node.set_visible(True)
         application.enable_engine_computations(engine_enabled)
 
 
@@ -516,10 +529,11 @@ def export_texture_set(config, texture_set, width):
     time: when many are exported at once, the last ones can have padding again.
     """
     sizes = get_sizes(texture_set)
+    paint = paint_layers(texture_set)
     try:
-        set_width(texture_set, 128 if any(s.width == 256 for s in sizes.values()) else 256)
-        with tempfile.TemporaryDirectory(prefix="msfs_glb_export_") as folder:
-            export.export_project_textures({**config, "exportPath": folder})
+        used = {width, *(size.width for size in sizes.values())}
+        set_width(texture_set, next(w for w in (1024, 512, 2048, 256) if w not in used))
+        painted = painted_textures(config, paint)
         if width is None:
             set_sizes(texture_set, sizes)
         else:
@@ -527,9 +541,105 @@ def export_texture_set(config, texture_set, width):
             if width > MAX_TEXTURE_SET_WIDTH:
                 size = {"sizeLog2": width.bit_length() - 1}
                 config = {**config, "exportParameters": [{"parameters": size}]}
-        return export.export_project_textures(config)
+        result = export.export_project_textures(config)
+        if painted and result.status == export.ExportStatus.Success:
+            width = width or max(size.width for size in sizes.values())
+            pad_painted_borders(config, paint, painted, exported_files(result), width)
+        return result
     finally:
         set_sizes(texture_set, sizes)
+
+
+def exported_files(result):
+    return [path for paths in result.textures.values() for path in paths]
+
+
+def paint_layers(texture_set):
+    """Visible layers that aren't from the import. Painter adds an empty one to all projects."""
+    return [
+        layer
+        for layer in layerstack.get_root_layer_nodes(texture_set.all_stacks()[0])
+        if layer.is_visible() and not layer.get_name().startswith((IMPORTED_LAYER, TINT_LAYER))
+    ]
+
+
+def export_with_and_without(config, paint, folder):
+    """Exports twice. Returns file name -> paths with and without the paint, and failed results."""
+    folders = [os.path.join(folder, name) for name in ("painted", "original")]
+    painted = export.export_project_textures({**config, "exportPath": folders[0]})
+    with hidden(paint):
+        original = export.export_project_textures({**config, "exportPath": folders[1]})
+    failed = [r for r in (painted, original) if r.status != export.ExportStatus.Success]
+    names = [os.path.basename(path) for path in exported_files(painted)]
+    return {name: [os.path.join(f, name) for f in folders] for name in names}, failed
+
+
+def painted_textures(config, paint):
+    """The names of the textures that differ from the original."""
+    with tempfile.TemporaryDirectory(prefix="msfs_glb_export_") as folder:
+        files, failed = export_with_and_without(config, paint, folder)
+        if failed:  # the actual export will tell
+            return set()
+        pairs = files.items()
+        return {os.path.splitext(n)[0] for n, p in pairs if not filecmp.cmp(*p, shallow=False)}
+
+
+def pad_painted_borders(config, paint, painted, files, width):
+    """
+    Continues what was painted at the border of a UV island outside of it. The original there would
+    show as a line along the seam. Two more exports, with and without the paint, have Painter's
+    padding. They differ where the paint is or continues; only these pixels are replaced.
+    """
+    maps = {p["name"]: [m["fileName"] for m in p["maps"]] for p in config["exportPresets"]}
+    items = []
+    for item in config["exportList"]:
+        names = [name for name in maps[item["exportPreset"]] if name in painted]
+        if names:
+            items.append({**item, "filter": {**item.get("filter", {}), "outputMaps": names}})
+    padding = {
+        "paddingAlgorithm": "color",  # the same color in both exports beyond the distance
+        "dilationDistance": max(round(width * PADDING_PER_PIXEL), MIN_PADDING),
+    }
+    rules = [*config.get("exportParameters", []), {"parameters": padding}]
+    config = {**config, "exportList": items, "exportParameters": rules}
+    with tempfile.TemporaryDirectory(prefix="msfs_glb_padding_") as folder:
+        padded, failed = export_with_and_without(config, paint, folder)
+        if failed:
+            raise RuntimeError(f"No padding for {', '.join(sorted(painted))}: {failed[0].message}")
+        for path in files:
+            if os.path.basename(path) in padded:
+                replace_differing(path, *padded[os.path.basename(path)])
+
+
+def replace_differing(path, painted_path, original_path):
+    """Replaces the pixels of an image where the painted image differs from the original one."""
+    image, painted, original = map(read_pixels, (path, painted_path, original_path))
+    pixels, new, old = image.bits(), painted.constBits(), original.constBits()
+    stride = image.bytesPerLine()
+    # Painter's Python has no numpy. A row as one large number, 32 bits per pixel, is fast too.
+    ones = int.from_bytes(b"\1\0\0\0" * image.width(), "little")
+    low, high = ones * 0x7FFFFFFF, ones << 31
+    changed = False
+    for start in range(0, stride * image.height(), stride):
+        row = slice(start, start + stride)
+        if new[row] == old[row] or new[row] == pixels[row]:
+            continue
+        before, after = int.from_bytes(pixels[row], "little"), int.from_bytes(new[row], "little")
+        difference = after ^ int.from_bytes(old[row], "little")
+        differs = (((difference & low) + low) | difference) & high  # the top bit of each pixel
+        mask = (differs << 1) - (differs >> 31)  # all bits of each pixel
+        pixels[row] = (before ^ ((before ^ after) & mask)).to_bytes(stride, "little")
+        changed = True
+    if changed and not image.save(path, "PNG", 80):
+        raise OSError(f"Could not write {path}")
+
+
+def read_pixels(path):
+    image = QtGui.QImage(path)
+    if image.isNull():
+        raise OSError(f"Could not read {path}")
+    kind = QtGui.QImage.Format_ARGB32 if image.hasAlphaChannel() else QtGui.QImage.Format_RGB32
+    return image.convertToFormat(kind)
 
 
 def get_sizes(texture_set):

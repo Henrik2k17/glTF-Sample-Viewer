@@ -55,6 +55,12 @@ Writes PNG files named like the textures the materials came from, in the layout 
   at that size for the file.
 - Texture sets whose textures are all written by another one (see below) aren't in the list.
 - Areas no exported part uses keep the original texture, for the parts you have hidden.
+- What you paint up to the edge of a UV island is continued outside of it (padding: 16 pixels at 8192,
+  8 at 4096, at least 4), so that no line shows along the seam in the simulator. Edges you haven't
+  painted stay as they are. A hidden part that uses the texture this close to a painted edge gets the
+  paint too.
+- The padding compares your layers with the *Imported textures* layer. Changes made to that layer
+  itself are exported, but not padded.
 - Material colors and factors aren't included, as the simulator applies them itself. While exporting,
   the plugin hides its *Material tint* layers and Painter's *Multiply factors*.
 - A texture used by several materials is written once, from the first of them. The plugin lists these
