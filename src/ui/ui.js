@@ -74,6 +74,11 @@ const appCreated = createApp({
             painterSummary: undefined, // what the Painter export would contain: { materials, triangles }
             painterStatus: "",
             exporting: false,
+            textureExportRequested: new Subject(), // export of the package's textures: "preset" | "package"
+            textureExportCancelled: new Subject(),
+            textureExportScope: "preset",
+            textureExportStatus: "",
+            textureExportRunning: false,
             textureFolderAdd: new Subject(),
             textureFolderRemove: new Subject(),
             textureFolderMove: new Subject(),

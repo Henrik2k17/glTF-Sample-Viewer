@@ -46,6 +46,9 @@ PNG files with the original names in the layout MSFS uses: base color, COMP, nor
 
 GOOD TO KNOW
 
+- To get a package's own textures as .png with their MSFS settings (.png.xml), use "Export MSFS
+  textures" on the viewer's Models tab. The menu item of the same name in Painter exports what you
+  painted.
 - Define UDIMs before the export. Painter can't add them to an existing project.
 - Hide parts of a large aircraft before the export: Adobe recommends at most 10 million triangles.
 - If the viewer is slow, turn on hardware acceleration in the browser's system settings.

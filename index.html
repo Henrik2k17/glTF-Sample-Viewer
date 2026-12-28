@@ -276,6 +276,30 @@
                                     <p class="packageStatus" v-if="painterStatus">{{ painterStatus }}</p>
                                 </div>
 
+                                <!-- Export of a package's compiled textures as source images -->
+                                <div class="modelExport" v-if="loadMode === 'package' && loadedPackagePreset !== ''">
+                                    <label class="label">Export MSFS textures</label>
+                                    <p class="textureFoldersInfo" v-if="!textureFoldersSupported">
+                                        This export needs folder access, available in Chrome and Edge.
+                                    </p>
+                                    <template v-else>
+                                        <p class="textureFoldersInfo">
+                                            Writes the package's textures at full size as .png with their MSFS settings (.png.xml) into a new folder, for the package builder.
+                                        </p>
+                                        <b-field label="Textures">
+                                            <b-select v-model="textureExportScope" v-bind:disabled="exporting" expanded>
+                                                <option value="preset">Used by the loaded preset</option>
+                                                <option value="package">Whole package</option>
+                                            </b-select>
+                                        </b-field>
+                                        <button class="button is-small is-rounded is-outlined" v-if="textureExportRunning"
+                                            v-on:click="textureExportCancelled.next()">Cancel</button>
+                                        <button class="button is-small is-rounded is-outlined" v-else v-bind:disabled="exporting"
+                                            v-on:click="textureExportRequested.next(textureExportScope)">Export textures…</button>
+                                        <p class="packageStatus" v-if="textureExportStatus">{{ textureExportStatus }}</p>
+                                    </template>
+                                </div>
+
                                 <!-- Texture lookup folders: searched for textures the model doesn't ship with -->
                                 <div class="textureFolders">
                                     <label class="label">Texture folders</label>

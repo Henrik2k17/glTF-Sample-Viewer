@@ -35,6 +35,7 @@ import {
     releaseVirtualFiles,
     scanDirectory
 } from "./logic/msfs_package.js";
+import { exportTextures, packageTextures, presetTextures } from "./logic/msfs_texture_export.js";
 import { app } from "./ui/ui.js";
 import { EMPTY, Observable, from, merge, of } from "rxjs";
 import { mergeMap, map, share, catchError, switchMap, tap } from "rxjs/operators";
@@ -141,6 +142,7 @@ export default async () => {
         liveryParam: new URLSearchParams(window.location.search).get("livery") ?? undefined, // until used once
         loading: 0 // generation, to drop results of superseded loads
     };
+    let textureExport = undefined; // AbortController of the running texture export
 
     state.renderingParameters.useDirectionalLightsWithDisabledIBL = true;
     // MSFS assets have no behaviour graphs (KHR_interactivity); the physics engine
@@ -709,6 +711,7 @@ export default async () => {
     // Lists the presets; one is loaded when the user clicks Load, or right away for a ?preset=
     // URL parameter (autoLoad).
     async function openPackages(load, sourceLabel, autoLoad = false) {
+        textureExport?.abort(); // its files may be gone
         const generation = ++msfsPackage.loading;
         app.packageError = "";
         app.packageStatus = "Opening package…";
@@ -829,6 +832,7 @@ export default async () => {
             app.packageStatus = "Loading textures and geometry…";
             app.loadedPackagePreset = id;
             msfsPackage.presetFiles = preset.files;
+            msfsPackage.presetTextures = presetTextures(json, preset.files);
             msfsPackage.sourceTextures = json.extras?.msfsSourceTextures ?? {};
             uiModel.packageModels.next({ mainFile: msfsPackage.objectUrl, package: true, presetId: id });
         } catch (error) {
@@ -2592,6 +2596,61 @@ export default async () => {
         exportShownModel("painterStatus", "_Painter", (onProgress) =>
             view.exportPainterGlb(state, { maxTextureSize: app.painterTextureSize, onProgress, udims })
         );
+    });
+
+    // Export of the package's compiled textures as .png with their MSFS settings
+    // (logic/msfs_texture_export.js). The folder picker needs the click's user activation: no
+    // await before it.
+    const TextureExportWorkers = 6; // each holds an uncompressed texture: 256 MB for 8192 x 8192
+    app.textureExportCancelled.subscribe(() => textureExport?.abort());
+    app.textureExportRequested.subscribe(async (scope) => {
+        if (app.exporting) {
+            return;
+        }
+        const { presetFiles: files, presetTextures: usedSlots } = msfsPackage;
+        const paths = scope === "package" ? packageTextures(files) : [...usedSlots.keys()];
+        if (paths.length === 0) {
+            app.warn("The package has no compiled textures (.ktx2) to export.");
+            return;
+        }
+        app.exporting = true;
+        textureExport = new AbortController();
+        const { signal } = textureExport;
+        const parallel = Math.min(TextureExportWorkers, navigator.hardwareConcurrency ?? 1);
+        let exporter;
+        try {
+            const directory = await window.showDirectoryPicker({ id: "msfsTextureExport", mode: "readwrite" });
+            app.textureExportRunning = true;
+            exporter = view.createCompiledTextureExporter(parallel);
+            const { folder, exported, renamed, problems } = await exportTextures({
+                directory,
+                name: `${files.label.split("/").pop()}_textures`.replace(/[\\/:*?"<>|]+/g, "_"),
+                files,
+                paths,
+                usedSlots,
+                convert: (bytes) => exporter.export(bytes),
+                parallel,
+                onProgress: (done, total) => (app.textureExportStatus = `Writing textures: ${done} / ${total}`),
+                signal
+            });
+            const notes = [];
+            if (renamed.length > 0) notes.push(`${renamed.length} were not .png originally`);
+            if (problems.length > 0) notes.push(`${problems.length} had problems`);
+            app.textureExportStatus =
+                `${signal.aborted ? "Cancelled: exported" : "Exported"} ${exported} of ${paths.length} textures to ${folder}` +
+                (notes.length > 0 ? `; ${notes.join(", ")} (see export_notes.txt there).` : ".");
+        } catch (error) {
+            app.textureExportStatus = "";
+            if (error?.name !== "AbortError") {
+                console.error("Exporting the textures failed", error);
+                app.error(`Export failed: ${error?.message ?? error}`, 10000);
+            }
+        } finally {
+            exporter?.dispose();
+            textureExport = undefined;
+            app.textureExportRunning = false;
+            app.exporting = false;
+        }
     });
 
     async function buildSavedFiles() {
