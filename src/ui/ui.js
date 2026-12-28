@@ -299,6 +299,7 @@ const appCreated = createApp({
             packageOpenFolder: new Subject(),
             packageLoadPreset: new Subject(),
             packageLiveryChanged: new Subject(),
+            packageAddLiveries: new Subject(), // opens a folder dialog
             packageAttachmentToggled: new Subject(),
             packageAttachmentSelected: new Subject(),
             packageSource: "",
@@ -307,8 +308,10 @@ const appCreated = createApp({
             packagePresets: [],
             selectedPackagePreset: "",
             loadedPackagePreset: "", // preset of the shown model
-            // liveries available for the loaded preset ({ id, title }); "none" = without livery
+            // liveries available for the loaded preset ({ id, title, added: from another package });
+            // "none" = without livery
             packageLiveries: [],
+            packageLiveryNote: "", // result of adding liveries
             selectedPackageLivery: "",
             // rows: { id, depth, name, kind, visible, problems, title, hasChildren }
             packageRows: [],

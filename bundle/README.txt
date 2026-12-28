@@ -47,6 +47,9 @@ COMP, normal and emissive.
 
 GOOD TO KNOW
 
+- To see liveries from other packages, load a preset and choose "Add liveries..." below the livery
+  list on the Models tab. Pick a livery package or a folder with several of them. The browser may
+  call it an upload, but the files stay on your PC.
 - "Create livery..." on the Liveries tab makes an MSFS 2024 SDK project for a new livery of the loaded
   aircraft. Extract the .zip, replace the textures with the painted ones of the same name, and open
   the project's .xml in the simulator's Project Editor to build it.

@@ -42,6 +42,30 @@ class PackageFiles {
         this.paths = new Map(paths.map((path) => [normalizePath(path).toLowerCase(), normalizePath(path)]));
         this.urlFor = urlFor;
         this.label = label;
+        this.mounts = new Map(); // lower case folder -> base URL, see mount
+    }
+
+    /**
+     * Adds a folder of another package, as the sim does with all packages: they share one file
+     * system. Replaces a folder of the same path.
+     * @param {string} folder its path in the package
+     * @param {Array<[string, File]>} entries paths relative to the folder
+     */
+    mount(folder, entries) {
+        const root = normalizePath(folder);
+        for (const path of this.list(root)) {
+            this.paths.delete(path.toLowerCase());
+        }
+        const files = entries.map(([path, file]) => [`${root}/${normalizePath(path)}`, file]);
+        files.forEach(([path]) => this.paths.set(path.toLowerCase(), path));
+        this.folders = undefined;
+        this.mounts.set(root.toLowerCase(), virtualUrl(registerVirtualFiles(files)));
+    }
+
+    /** Base URL of the added folder a file or folder is in, undefined for the package's own. */
+    mountOf(path) {
+        const key = normalizePath(path).toLowerCase();
+        return [...this.mounts].find(([folder]) => key === folder || key.startsWith(folder + "/"))?.[1];
     }
 
     /** @returns {string|undefined} the path as stored in the package */
@@ -67,7 +91,9 @@ class PackageFiles {
     }
 
     url(path) {
-        return this.urlFor(this.resolve(path) ?? normalizePath(path));
+        const stored = this.resolve(path) ?? normalizePath(path);
+        const mount = this.mountOf(stored);
+        return mount === undefined ? this.urlFor(stored) : mount + encodePath(stored);
     }
 
     async text(path) {
@@ -149,8 +175,7 @@ class PackageFiles {
             }
         }
         return [...roots.entries()].map(([root, files]) => {
-            const id = registerVirtualFiles(files);
-            const base = `${location.origin}${VirtualPrefix}${id}/`;
+            const base = virtualUrl(registerVirtualFiles(files));
             return new PackageFiles(
                 files.map(([path]) => path),
                 (path) => base + encodePath(path),
@@ -203,6 +228,7 @@ async function findSimObjectFolders(entries, label) {
 // so the renderer can resolve relative URIs (buffers, textures, texture.cfg fallbacks) as usual.
 const virtualFiles = new Map(); // id -> Map(lower case path -> File)
 let nextVirtualId = 1;
+const virtualUrl = (id) => `${location.origin}${VirtualPrefix}${id}/`;
 
 function registerVirtualFiles(files) {
     installFetchShim();
@@ -656,7 +682,8 @@ function parseEditableColors(section) {
  * The liveries of a preset's SimObject (liveries/<author>/<livery>/livery.cfg). A livery is
  * available when all its [Selection] required_tags are tags of the preset's attachments
  * (attachment.cfg [Tags]); A32X base liveries use "Disabled" to never match.
- * @returns {Promise<object[]>} { id, folder, title, requiredTags, missingTags, available }
+ * @returns {Promise<object[]>} { id, folder, title, requiredTags, missingTags, available, added }
+ *   added: from addLiveries
  */
 async function findLiveries(preset, items) {
     const files = preset.files;
@@ -681,10 +708,84 @@ async function findLiveries(preset, items) {
             title: cfg?.get("general")?.get("name") || match[2],
             requiredTags,
             missingTags,
-            available: missingTags.length === 0
+            available: missingTags.length === 0,
+            added: files.mountOf(path) !== undefined
         });
     }
     return liveries.sort((a, b) => a.folder.localeCompare(b.folder));
+}
+
+/**
+ * Adds the liveries in a picked folder to an aircraft's package: livery packages, a folder with
+ * several of them, or a folder inside one (down to the livery itself).
+ * @param {object} preset any preset of the aircraft
+ * @param {Array<[string, File]>} entries paths starting with the picked folder's name
+ * @returns {{added: string[], unbuilt: string[], otherAircraft: string[]}} added: ids as in
+ *   findLiveries; unbuilt: names of those whose textures aren't compiled; otherAircraft: names of
+ *   the SimObjects of liveries left out
+ */
+function addLiveries({ files, simObject }, entries) {
+    entries = entries.map(([path, file]) => [normalizePath(path), file]);
+    const folders = new Map(); // lower case folder of a livery.cfg -> { id, name, content }
+    const packageRoots = new Set(); // lower case, of the liveries that are in a package
+    const otherAircraft = new Set();
+    // The aircraft's package may be among them (e.g. in Community): its liveries are known
+    const aircraftRoots = new Set();
+    for (const [path] of entries) {
+        const [, root, object] = /^(.*?)(simobjects\/[^/]+\/[^/]+)\/presets\//i.exec(path) ?? [];
+        if (object?.toLowerCase() === simObject.toLowerCase()) {
+            aircraftRoots.add(root.toLowerCase());
+        }
+    }
+    for (const [path] of entries) {
+        if (!/\/livery\.cfg$/i.test(path)) {
+            continue;
+        }
+        const folder = folderOf(path);
+        const root = /^(.*?)simobjects\//i.exec(folder)?.[1].toLowerCase();
+        if (aircraftRoots.has(root)) {
+            continue;
+        }
+        const [name, author, liveries, owner] = path.split("/").slice(0, -1).reverse();
+        if (liveries?.toLowerCase() === "liveries" && owner !== undefined &&
+            owner.toLowerCase() !== baseName(simObject).toLowerCase()) {
+            otherAircraft.add(owner);
+            continue;
+        }
+        const id = `${simObject}/liveries/${author ?? "added"}/${name}`;
+        folders.set(folder.toLowerCase(), { id, name, content: [] });
+        if (root !== undefined) {
+            packageRoots.add(root);
+        }
+    }
+    const options = new Map(); // Config/<airline> of these packages, for "Create livery"
+    for (const [path, file] of entries) {
+        for (let end = path.indexOf("/"); end >= 0; end = path.indexOf("/", end + 1)) {
+            folders.get(path.substring(0, end + 1).toLowerCase())?.content.push([path.substring(end + 1), file]);
+        }
+        const [, root, folder, rest] = /^(.*?)(config\/[^/]+)\/(.+)$/i.exec(path) ?? [];
+        if (packageRoots.has(root?.toLowerCase())) {
+            options.set(folder, [...(options.get(folder) ?? []), [rest, file]]);
+        }
+    }
+    // An SDK project has a livery's sources and the built one: the latter is used
+    const isBuilt = ({ content }) => content.some(([path]) => /\.(ktx2|dds)$/i.test(path));
+    const added = new Map();
+    for (const livery of folders.values()) {
+        const key = livery.id.toLowerCase();
+        if (!added.has(key) || isBuilt(livery)) {
+            added.set(key, livery);
+        }
+    }
+    added.forEach(({ id, content }) => files.mount(id, content));
+    options.forEach((content, folder) => files.mount(folder, content));
+    const isUnbuilt = (livery) =>
+        !isBuilt(livery) && livery.content.some(([path]) => /^texture[^/]*\/.+\.(png|tiff?|tga|psd)$/i.test(path));
+    return {
+        added: [...added.values()].map(({ id }) => id),
+        unbuilt: [...added.values()].filter(isUnbuilt).map(({ name }) => name),
+        otherAircraft: [...otherAircraft]
+    };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1631,6 +1732,7 @@ function flattenTree(items, depth = 0, rows = []) {
 
 export {
     PackageFiles,
+    addLiveries,
     assemblePreset,
     buildPresetTree,
     findLiveries,

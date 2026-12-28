@@ -40,9 +40,9 @@ function presetTextures(json, files) {
     return textures;
 }
 
-/** Paths of all compiled textures of a package. */
+/** Paths of all compiled textures of a package, without those of added liveries. */
 function packageTextures(files) {
-    return files.list().filter((path) => CompiledTexture.test(path));
+    return files.list().filter((path) => CompiledTexture.test(path) && files.mountOf(path) === undefined);
 }
 
 /**

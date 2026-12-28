@@ -197,16 +197,27 @@
                                             </button>
                                         </div>
                                     </b-field>
-                                    <b-field label="Livery" v-if="packageLiveries.length > 0"
-                                        title="Liveries whose required tags this preset has (livery.cfg [Selection]). Reloads the preset.">
-                                        <b-select v-bind:model-value="selectedPackageLivery" expanded
-                                            v-on:update:model-value="packageLiveryChanged.next($event)">
-                                            <option v-for="livery in packageLiveries" v-bind:key="livery.id" v-bind:value="livery.id">
-                                                {{ livery.title }}
-                                            </option>
-                                            <option value="none">None (attachment textures)</option>
-                                        </b-select>
+                                    <b-field label="Livery" v-if="loadedPackagePreset !== ''">
+                                        <div class="packagePresetRow">
+                                            <b-select v-if="packageLiveries.length > 0" v-bind:model-value="selectedPackageLivery" expanded
+                                                title="Liveries whose required tags this preset has (livery.cfg [Selection]). Reloads the preset."
+                                                v-on:update:model-value="packageLiveryChanged.next($event)">
+                                                <optgroup label="Added" v-if="packageLiveries.some((livery) => livery.added)">
+                                                    <option v-for="livery in packageLiveries.filter((livery) => livery.added)" v-bind:key="livery.id" v-bind:value="livery.id">
+                                                        {{ livery.title }}
+                                                    </option>
+                                                </optgroup>
+                                                <option v-for="livery in packageLiveries.filter((livery) => !livery.added)" v-bind:key="livery.id" v-bind:value="livery.id">
+                                                    {{ livery.title }}
+                                                </option>
+                                                <option value="none">None (attachment textures)</option>
+                                            </b-select>
+                                            <button class="button is-small is-rounded is-outlined"
+                                                title="Liveries of other packages: choose a livery package, or a folder with several of them (e.g. Community). The files stay on this PC, even if the browser calls it an upload."
+                                                v-on:click="packageAddLiveries.next()">Add liveries…</button>
+                                        </div>
                                     </b-field>
+                                    <p class="packageStatus" v-if="packageLiveryNote">{{ packageLiveryNote }}</p>
                                     <p class="packageStatus" v-if="packageStatus">{{ packageStatus }}</p>
                                     <template v-if="packageRows.length > 0">
                                         <div class="packageTreeToolbar">

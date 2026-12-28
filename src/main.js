@@ -27,6 +27,7 @@ import { BehaviorDefs } from "./logic/behavior_defs.js";
 import { PerfOverlay } from "./logic/perf_overlay.js";
 import {
     PackageFiles,
+    addLiveries,
     assemblePreset,
     buildPresetTree,
     findLiveries,
@@ -734,6 +735,7 @@ export default async () => {
         app.selectedPackagePreset = "";
         app.loadedPackagePreset = "";
         app.packageLiveries = [];
+        app.packageLiveryNote = "";
         app.selectedPackageLivery = "";
         app.liveryDialogOpen = false;
         try {
@@ -815,7 +817,8 @@ export default async () => {
                       liveries[0]);
             app.packageLiveries = liveries.map((entry) => ({
                 id: entry.id,
-                title: titleCount(entry.title) > 1 ? `${entry.title} (${entry.name})` : entry.title
+                title: titleCount(entry.title) > 1 ? `${entry.title} (${entry.name})` : entry.title,
+                added: entry.added
             }));
             app.selectedPackageLivery = livery?.id ?? (liveries.length > 0 ? NoLivery : "");
             const json = await assemblePreset(
@@ -950,7 +953,10 @@ export default async () => {
             app.showInspectorNode(item.wrapperNode);
         }
     });
-    app.packageLoadPreset.subscribe((id) => loadPreset(id));
+    app.packageLoadPreset.subscribe((id) => {
+        app.packageLiveryNote = "";
+        loadPreset(id);
+    });
 
     // ---------------------------------------------------------------- MSFS model behaviors
     // Behavior tab: the behaviors of the loaded package, expanded from the templates.
@@ -2011,6 +2017,61 @@ export default async () => {
             loadPreset(app.loadedPackagePreset);
         }
     });
+    // Liveries of other packages. The classic folder dialog, because showDirectoryPicker hides
+    // .cfg files.
+    app.packageAddLiveries.subscribe(() => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.webkitdirectory = true;
+        input.addEventListener("change", () => {
+            const entries = [...input.files].map((file) => [file.webkitRelativePath, file]);
+            addPackageLiveries(entries).catch((error) => {
+                console.error("Adding liveries failed", error);
+                app.error(`The liveries could not be added: ${error?.message ?? error}`, 10000);
+            });
+        });
+        input.click();
+    });
+    async function addPackageLiveries(entries) {
+        const { preset, items } = msfsPackage;
+        if (entries.length === 0 || app.loadedPackagePreset === "") {
+            return;
+        }
+        const folder = entries[0][0].split("/")[0];
+        const { added, unbuilt, otherAircraft } = addLiveries(preset, entries);
+        if (added.length === 0) {
+            app.packageLiveryNote =
+                otherAircraft.length > 0
+                    ? `The liveries in ${folder} are for ${otherAircraft.join(", ")}, not for ${preset.simObject.split("/").pop()}.`
+                    : `No liveries found in ${folder}. Choose a livery package or a folder with several of them.`;
+            return;
+        }
+        const ids = new Set(added.map((id) => id.toLowerCase()));
+        const liveries = (await findLiveries(preset, items)).filter((livery) => ids.has(livery.id.toLowerCase()));
+        if (preset !== msfsPackage.preset) {
+            return; // another one was loaded meanwhile, with its own list
+        }
+        const available = liveries.filter((livery) => livery.available);
+        const others = liveries.filter((livery) => !livery.available);
+        const notes = [];
+        if (available.length > 0) {
+            notes.push(`Added ${available.length} ${available.length === 1 ? "livery" : "liveries"} from ${folder}.`);
+        }
+        if (others.length > 0) {
+            const names = others.slice(0, 5).map((livery) => `${livery.title} (${livery.missingTags.join(", ")})`);
+            notes.push(
+                "For other presets, listed when you load one with the tag in brackets: " +
+                    `${names.join("; ")}${others.length > names.length ? "; …" : ""}.`
+            );
+        }
+        if (unbuilt.length > 0) {
+            notes.push(`Textures not built yet, so they aren't shown: ${unbuilt.join(", ")}. Choose the built package instead.`);
+        }
+        app.packageLiveryNote = notes.join(" ");
+        if (available.length > 0) {
+            app.packageLiveryChanged.next(available[0].id);
+        }
+    }
     app.packageOpenUrl.subscribe((url) => {
         url = url.trim();
         if (url !== "") {
