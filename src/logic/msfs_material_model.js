@@ -290,14 +290,14 @@ function readMaterial(json, msfsAsset = true) {
 
     const uv = ext.ASOBO_material_UV_options;
     if (uv !== undefined) {
-        // the exporter leaves out zeros: a missing tiling is 0
+        // zeros are left out, but a missing tiling is the default of 1 (see the renderer's msfs_material.js)
         p.clampUVX = uv.clampUVX === true;
         p.clampUVY = uv.clampUVY === true;
         p.clampUVZ = uv.clampUVZ === true;
         p.UVOffsetU = value(uv.UVOffsetU, 0);
         p.UVOffsetV = value(uv.UVOffsetV, 0);
-        p.UVTilingU = value(uv.UVTilingU, 0);
-        p.UVTilingV = value(uv.UVTilingV, 0);
+        p.UVTilingU = value(uv.UVTilingU, 1);
+        p.UVTilingV = value(uv.UVTilingV, 1);
         p.UVRotation = value(uv.UVRotation, 0);
     }
 
@@ -633,15 +633,15 @@ function writeExporterMaterial(model) {
     }
     const uvUsed = p.clampUVX || p.clampUVY || p.clampUVZ || p.UVOffsetU !== 0 || p.UVOffsetV !== 0 || p.UVTilingU !== 1 || p.UVTilingV !== 1 || p.UVRotation !== 0;
     if (uvUsed) {
-        // zeros and false are left out (missing tiling = 0)
+        // zeros and false are left out, the tiling is always written like the exporter does
         ext.ASOBO_material_UV_options = compact({
             clampUVX: p.clampUVX || undefined,
             clampUVY: p.clampUVY || undefined,
             clampUVZ: p.clampUVZ || undefined,
             UVOffsetU: unlessDefault(p.UVOffsetU, 0),
             UVOffsetV: unlessDefault(p.UVOffsetV, 0),
-            UVTilingU: unlessDefault(p.UVTilingU, 0),
-            UVTilingV: unlessDefault(p.UVTilingV, 0),
+            UVTilingU: p.UVTilingU,
+            UVTilingV: p.UVTilingV,
             UVRotation: unlessDefault(p.UVRotation, 0)
         });
     }
@@ -725,7 +725,7 @@ const ExtensionDefaults = {
     ASOBO_material_invisible: { enabled: true },
     ASOBO_material_fake_terrain: { enabled: true },
     ASOBO_material_environment_occluder: { enabled: true },
-    ASOBO_material_UV_options: { clampUVX: false, clampUVY: false, clampUVZ: false, UVOffsetU: 0, UVOffsetV: 0, UVTilingU: 0, UVTilingV: 0, UVRotation: 0 },
+    ASOBO_material_UV_options: { clampUVX: false, clampUVY: false, clampUVZ: false, UVOffsetU: 0, UVOffsetV: 0, UVTilingU: 1, UVTilingV: 1, UVRotation: 0 },
     ASOBO_material_detail_map: { UVScale: 1, blendThreshold: 0 },
     ASOBO_material_dirt: { dirtUvScale: 1, dirtBlendSharpness: 0, dirtBlendAmount: 0 },
     ASOBO_material_geometry_decal: {

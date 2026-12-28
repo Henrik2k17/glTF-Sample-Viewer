@@ -6,6 +6,9 @@ import { LiveryDialog } from "./livery_dialog.js";
 import { MaterialTypes } from "../logic/msfs_material_model.js";
 import { PainterDialog } from "./painter_dialog.js";
 
+// Types only drawn with "Show Invisible / Collision / Occluder Meshes" (isMsfsInvisibleMaterial in the renderer)
+const UndrawnMaterialTypes = ["Invisible", "Environment Occluder"];
+
 // collapseActiveTab ids of the Animations, Inspector, Materials and Behavior tabs (index.html)
 const AnimationsTab = 3;
 const InspectorTab = 7;
@@ -459,7 +462,7 @@ const appCreated = createApp({
             const hidden = new Set(this.materialsHidden);
             return MaterialTypes.map((name) => {
                 const rows = this.listedMaterials.filter((row) => row.type === name);
-                const drawn = name !== "Invisible" || this.showMsfsInvisibleMaterials;
+                const drawn = !UndrawnMaterialTypes.includes(name) || this.showMsfsInvisibleMaterials;
                 const shown = drawn ? rows.filter((row) => !hidden.has(row.index)).length : 0;
                 return { name, count: rows.length, shown };
             }).filter(({ count }) => count > 0);
@@ -895,14 +898,29 @@ const appCreated = createApp({
         },
         // Shows or hides all materials of an MSFS type, also those of parts that are hidden now
         setMaterialTypeShown(type, shown) {
-            if (type === "Invisible") {
-                // drawn or not by the switch in the Advanced Controls
-                this.showMsfsInvisibleMaterials = shown;
-                this.showMsfsInvisibleMaterialsChanged.next(shown);
+            const hidden = new Set(this.materialsHidden);
+            const setHidden = (name, hide) => {
+                for (const { index } of this.materialsList.filter((row) => row.type === name)) {
+                    hide ? hidden.add(index) : hidden.delete(index);
+                }
+            };
+            setHidden(type, !shown);
+            if (UndrawnMaterialTypes.includes(type)) {
+                // drawn or not by one switch in the Advanced Controls: on while any of these types
+                // is shown, with the others hidden
+                const others = this.materialTypes.filter(({ name }) => name !== type && UndrawnMaterialTypes.includes(name));
+                const draw = shown || others.some((other) => other.shown > 0);
+                if (!draw) {
+                    UndrawnMaterialTypes.forEach((name) => setHidden(name, false));
+                } else if (!this.showMsfsInvisibleMaterials) {
+                    others.forEach(({ name }) => setHidden(name, true));
+                }
+                if (draw !== this.showMsfsInvisibleMaterials) {
+                    this.showMsfsInvisibleMaterials = draw;
+                    this.showMsfsInvisibleMaterialsChanged.next(draw);
+                }
             }
-            const indices = this.materialsList.filter((row) => row.type === type).map((row) => row.index);
-            const others = this.materialsHidden.filter((index) => !indices.includes(index));
-            this.materialHiddenChanged.next(shown || type === "Invisible" ? others : [...others, ...indices]);
+            this.materialHiddenChanged.next([...hidden]);
         },
         // Material editor spinners (3ds Max style): rounded display, range clamp, arrow steps
         formatMaxNumber(field) {

@@ -290,24 +290,15 @@ class BehaviorExpander {
      */
     async expandModel(modelXmlPath) {
         const doc = await this.loadDocument(modelXmlPath);
-        const result = { components: [], outputs: {}, compiled: false };
+        const result = { components: [], outputs: {} };
         this.savedParameters = new Map();
         if (doc === undefined) {
             return result;
         }
         const behaviors = childElements(doc.documentElement).find((e) => lower(e) === "behaviors");
-        if (behaviors === undefined) {
-            return result;
+        if (behaviors !== undefined) {
+            await this.expandRoot(behaviors, folderOf(modelXmlPath), result);
         }
-        if ((attr(behaviors, "Compiled") ?? "").toLowerCase() === "true") {
-            result.compiled = true;
-            for (const include of childElements(behaviors).filter((e) => lower(e) === "includebase")) {
-                const path = joinPath(folderOf(modelXmlPath), attr(include, "RelativeFile") ?? "");
-                await this.readCompiled(path, result);
-            }
-            return result;
-        }
-        await this.expandRoot(behaviors, folderOf(modelXmlPath), result);
         return result;
     }
 
@@ -324,8 +315,13 @@ class BehaviorExpander {
                 const doc = await this.loadDocument(path);
                 if (doc === undefined) {
                     this.problem(`behavior file ${path} not found`);
+                } else if (childElements(doc.documentElement).some((e) => lower(e) === "components")) {
+                    // told by its content: <Behaviors Compiled="True"> can include templates (PMDG 777F)
+                    this.readCompiled(doc.documentElement, result);
                 } else if (depth < 8) {
-                    await this.expandRoot(doc.documentElement, folderOf(path), result, depth + 1);
+                    // <ModelBehaviors>, or <Behaviors> in a <ModelInfo>
+                    const behaviors = childElements(doc.documentElement).find((e) => lower(e) === "behaviors");
+                    await this.expandRoot(behaviors ?? doc.documentElement, folderOf(path), result, depth + 1);
                 }
             } else {
                 this.expandElement(child, scope, context);
@@ -913,13 +909,7 @@ class BehaviorExpander {
     // ------------------------------------------------------------------ compiled behaviors
 
     /** A compiled .behavior.xml: components in order (OwnerID = index), codes in <Strings>. */
-    async readCompiled(path, result) {
-        const doc = await this.loadDocument(path);
-        if (doc === undefined) {
-            this.problem(`compiled behavior file ${path} not found`);
-            return;
-        }
-        const root = doc.documentElement;
+    readCompiled(root, result) {
         const section = (name) => childElements(root).find((e) => lower(e) === name.toLowerCase());
         const strings = new Map();
         for (const entry of childElements(section("Strings") ?? root.ownerDocument.createElement("x"))) {

@@ -1265,7 +1265,7 @@
                                 <br>
                                 <b-switch v-model="floatingPointFramebuffer" :disabled="!supportsFloatingPointFramebuffer" v-on:input="floatingPointFramebufferChanged.next($event.target.checked)">Floating-Point Framebuffer</b-switch>
                                 <b-field label="MSFS" class="subtitle">
-                                    <b-switch v-model="showMsfsInvisibleMaterials" v-on:input="showMsfsInvisibleMaterialsChanged.next($event.target.checked)">Show Invisible / Collision Meshes</b-switch>
+                                    <b-switch v-model="showMsfsInvisibleMaterials" v-on:input="showMsfsInvisibleMaterialsChanged.next($event.target.checked)">Show Invisible / Collision / Occluder Meshes</b-switch>
                                     <b-switch v-model="msfsNightLighting" v-on:input="msfsNightLightingChanged.next($event.target.checked)">Night Lighting</b-switch>
                                     <b-switch v-model="msfsF0Fade" v-on:input="msfsF0FadeChanged.next($event.target.checked)"
                                         title="Like the sim, rough non-metals lose their reflection: F0 fades from 0.04 at roughness 0.5 to 0 at roughness 1 (affects every material)">Rough Dielectrics Lose Specular</b-switch>

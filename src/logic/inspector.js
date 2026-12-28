@@ -38,7 +38,7 @@ const MsfsMaterialSupport = {
     ASOBO_material_vegetation: ["sim only", ""],
     ASOBO_material_foliage_mask: ["sim only", ""],
     ASOBO_material_fake_terrain: ["sim only", ""],
-    ASOBO_material_environment_occluder: ["sim only", ""],
+    ASOBO_material_environment_occluder: ["sim only", "hidden like invisible meshes"],
     ASOBO_material_day_night_switch: ["sim only", ""],
     ASOBO_material_shadow_options: ["no effect", "the viewer casts no shadows"],
     ASOBO_material_antialiasing_options: ["no effect", ""],
