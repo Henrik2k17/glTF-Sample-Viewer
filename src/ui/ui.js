@@ -73,6 +73,8 @@ const appCreated = createApp({
             exportPainterRequested: new Subject(),
             painterDialogOpened: new Subject(),
             painterUdimsChanged: new Subject(),
+            painterTexturesRequested: new Subject(), // names of materials in painterSummary
+            painterTexturesAvailable: false, // the model is a package, whose textures can be exported
             painterDialogOpen: false,
             painterUdims: [], // materials combined into UDIMs (logic/udims.js)
             painterTextureSize: 4096,

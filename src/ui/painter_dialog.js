@@ -13,9 +13,11 @@ export const PainterDialog = {
         udims: { type: Array, required: true },
         textureSize: { type: Number, required: true },
         exporting: Boolean,
+        texturesAvailable: Boolean, // the original textures can be exported too
+        texturesRunning: Boolean,
         status: { type: String, default: "" }
     },
-    emits: ["update:udims", "update:textureSize", "export", "close"],
+    emits: ["update:udims", "update:textureSize", "export", "exportTextures", "cancelTextures", "close"],
     data() {
         return { filter: "", selected: [] };
     },
@@ -52,6 +54,10 @@ export const PainterDialog = {
         selection() {
             return this.freeMaterials.filter(({ name }) => this.selected.includes(name));
         },
+        /** All ticked materials, also those in UDIMs: their textures can be exported. */
+        ticked() {
+            return this.materials.filter(({ name }) => this.selected.includes(name));
+        },
         selectionKind() {
             const kinds = new Set(this.selection.map(({ kind }) => kind));
             return kinds.size === 1 ? [...kinds][0] : undefined;
@@ -62,6 +68,10 @@ export const PainterDialog = {
         },
         problem() {
             return findUdimProblem(this.udims, this.materials);
+        },
+        statusText() {
+            const counts = `${this.materials.length} materials, ${this.textureSets} texture sets`;
+            return [this.problem, this.status].filter((text) => text).join(" ") || counts;
         },
         textureSets() {
             return countTextureSets(this.udims, this.materials);
@@ -90,7 +100,7 @@ export const PainterDialog = {
             );
         },
         isGroupSelected({ materials }) {
-            return materials.every(({ name }) => this.selected.includes(name));
+            return materials.length > 0 && materials.every(({ name }) => this.selected.includes(name));
         },
         toggleGroup(group) {
             const names = group.materials.map(({ name }) => name);
@@ -103,7 +113,7 @@ export const PainterDialog = {
             const names = this.selection
                 .map(({ name }) => name)
                 .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-            this.selected = [];
+            this.selected = this.selected.filter((name) => !names.includes(name));
             return names;
         },
         createUdim() {
@@ -115,6 +125,12 @@ export const PainterDialog = {
                 name = `${base}_${i}`;
             }
             this.update([...this.udims, { name, tiles: addMaterials([], names) }]);
+        },
+        /** The materials of a UDIM that are shown, as a group to tick. */
+        shownTiles({ tiles }) {
+            return {
+                materials: tiles.map(({ material }) => this.materialByName.get(material)).filter((material) => material)
+            };
         },
         kindOf(udim) {
             return udim.tiles
@@ -207,6 +223,8 @@ export const PainterDialog = {
                     <p class="textureFoldersInfo" v-if="udims.length === 0">None. Without UDIMs every material becomes its own texture set.</p>
                     <div class="painterUdim" v-for="(udim, index) in udims" v-bind:key="index">
                         <div class="painterRow">
+                            <input type="checkbox" v-if="texturesAvailable" aria-label="Tick all materials of this UDIM" title="Tick all, to export their textures"
+                                v-bind:checked="isGroupSelected(shownTiles(udim))" v-on:change="toggleGroup(shownTiles(udim))">
                             <input class="input is-small painterUdimName" aria-label="UDIM name" v-bind:value="udim.name"
                                 v-on:change="replace(index, { name: $event.target.value.trim() })">
                             <button class="button is-small is-rounded" v-bind:disabled="!canAdd(udim)" v-on:click="addSelection(index)">Add selection</button>
@@ -214,6 +232,8 @@ export const PainterDialog = {
                         </div>
                         <div class="painterTexture">{{ kindOf(udim) }}</div>
                         <div class="painterRow" v-for="tile in udim.tiles" v-bind:key="tile.material" v-bind:class="{ painterMissing: !materialByName.has(tile.material) }">
+                            <input type="checkbox" v-if="texturesAvailable" v-bind:disabled="!materialByName.has(tile.material)" v-bind:value="tile.material" v-model="selected"
+                                v-bind:aria-label="'Tick ' + tile.material" title="Tick to export its textures">
                             <input class="input is-small painterTile" type="number" min="1001" max="1999" aria-label="Tile number"
                                 v-bind:value="tile.udim" v-on:change="setTileNumber(index, tile, $event.target.value)">
                             <span class="painterName">{{ tile.material }}</span>
@@ -226,13 +246,17 @@ export const PainterDialog = {
             </div>
         </div>
         <div class="painterFooter">
-            <span class="painterStatus" v-bind:class="{ painterWarning: problem }">{{ problem ?? (status || materials.length + " materials, " + textureSets + " texture sets") }}</span>
+            <span class="painterStatus" v-bind:class="{ painterWarning: problem }">{{ statusText }}</span>
+            <button class="button is-small is-rounded" v-if="texturesRunning" v-on:click="$emit('cancelTextures')">Cancel</button>
+            <button class="button is-small is-rounded" v-else-if="texturesAvailable" v-bind:disabled="exporting || ticked.length === 0"
+                title="Writes the original textures of the ticked materials at full size as .png with their MSFS settings (.png.xml) directly into the folder you pick"
+                v-on:click="$emit('exportTextures', ticked.map(({ name }) => name))">Export textures of ticked ({{ ticked.length }})…</button>
             <label>Max texture size
                 <span class="select is-small"><select v-bind:value="textureSize" v-bind:disabled="exporting" v-on:change="$emit('update:textureSize', Number($event.target.value))">
                     <option v-for="size in [4096, 2048, 1024, 512]" v-bind:key="size" v-bind:value="size">{{ size }}</option>
                 </select></span>
             </label>
-            <button class="button is-small is-rounded" v-bind:disabled="exporting || problem !== undefined || materials.length === 0" v-on:click="$emit('export')">Export</button>
+            <button class="button is-small is-rounded" v-bind:disabled="exporting || problem !== undefined || materials.length === 0" v-on:click="$emit('export')">Export .glb</button>
         </div>
     </div>
 </div>`

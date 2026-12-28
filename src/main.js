@@ -2642,6 +2642,7 @@ export default async () => {
             // storage may be blocked
         }
         app.painterStatus = "";
+        app.painterTexturesAvailable = loadedModelSource?.package === true && app.textureFoldersSupported;
         app.painterDialogOpen = true;
     });
     app.painterUdimsChanged.subscribe((udims) => {
@@ -2665,14 +2666,35 @@ export default async () => {
     // await before it.
     const TextureExportWorkers = 6; // each holds an uncompressed texture: 256 MB for 8192 x 8192
     app.textureExportCancelled.subscribe(() => textureExport?.abort());
-    app.textureExportRequested.subscribe(async (scope) => {
+    app.textureExportRequested.subscribe((scope) => {
+        const { presetFiles: files, presetTextures: usage } = msfsPackage;
+        const paths = scope === "package" ? packageTextures(files) : [...usage.keys()];
+        const newFolder = `${files.label.split("/").pop()}_textures`.replace(/[\\/:*?"<>|]+/g, "_");
+        exportPackageTextures(paths, "textureExportStatus", newFolder);
+    });
+    // From the UDIM dialog: all textures of the ticked materials, also those Painter doesn't get
+    app.painterTexturesRequested.subscribe((materials) => {
+        const chosen = app.painterSummary.materials.filter((material) => materials.includes(material.name));
+        const indices = new Set(chosen.flatMap((material) => material.indices));
+        const paths = [...msfsPackage.presetTextures]
+            .filter(([, usage]) => [...usage.materials].some((index) => indices.has(index)))
+            .map(([path]) => path);
+        exportPackageTextures(paths, "painterStatus");
+    });
+
+    /**
+     * @param {string[]} paths the .ktx2 files
+     * @param {string} statusKey app property showing the progress
+     * @param {string} [newFolder] created for them, with the package's folder structure; without
+     *   it they go directly into the picked folder
+     */
+    async function exportPackageTextures(paths, statusKey, newFolder) {
         if (app.exporting) {
             return;
         }
         const { presetFiles: files, presetTextures: usage } = msfsPackage;
-        const paths = scope === "package" ? packageTextures(files) : [...usage.keys()];
         if (paths.length === 0) {
-            app.warn("The package has no compiled textures (.ktx2) to export.");
+            app[statusKey] = "No compiled textures (.ktx2) of this package to export.";
             return;
         }
         app.exporting = true;
@@ -2684,25 +2706,36 @@ export default async () => {
             const directory = await window.showDirectoryPicker({ id: "msfsTextureExport", mode: "readwrite" });
             app.textureExportRunning = true;
             exporter = view.createCompiledTextureExporter(parallel);
-            const { folder, exported, renamed, problems } = await exportTextures({
+            const { folder, exported, renamed, numbered, problems } = await exportTextures({
                 directory,
-                name: `${files.label.split("/").pop()}_textures`.replace(/[\\/:*?"<>|]+/g, "_"),
+                newFolder,
+                confirmReplace: (count) =>
+                    new Promise((resolve) =>
+                        app.$buefy.dialog.confirm({
+                            message: `The folder already has ${count} of the files to export (.png, .xml). Replace them?`,
+                            confirmText: "Replace",
+                            type: "is-danger",
+                            onConfirm: () => resolve(true),
+                            onCancel: () => resolve(false)
+                        })
+                    ),
                 files,
                 paths,
                 usage,
                 convert: (bytes, format) => exporter.export(bytes, format),
                 parallel,
-                onProgress: (done, total) => (app.textureExportStatus = `Writing textures: ${done} / ${total}`),
+                onProgress: (done, total) => (app[statusKey] = `Writing textures: ${done} / ${total}`),
                 signal
             });
             const notes = [];
             if (renamed.length > 0) notes.push(`${renamed.length} were not .png originally`);
+            if (numbered.length > 0) notes.push(`${numbered.length} had the name of another one and were numbered`);
             if (problems.length > 0) notes.push(`${problems.length} had problems`);
-            app.textureExportStatus =
+            app[statusKey] =
                 `${signal.aborted ? "Cancelled: exported" : "Exported"} ${exported} of ${paths.length} textures to ${folder}` +
                 (notes.length > 0 ? `; ${notes.join(", ")} (see export_notes.txt there).` : ".");
         } catch (error) {
-            app.textureExportStatus = "";
+            app[statusKey] = "";
             if (error?.name !== "AbortError") {
                 console.error("Exporting the textures failed", error);
                 app.error(`Export failed: ${error?.message ?? error}`, 10000);
@@ -2713,7 +2746,7 @@ export default async () => {
             app.textureExportRunning = false;
             app.exporting = false;
         }
-    });
+    }
 
     // "Create livery": an SDK project for a new livery of the loaded aircraft, as a .zip
     // (logic/livery_project.js). Browsers refuse to write .cfg files into a picked folder.

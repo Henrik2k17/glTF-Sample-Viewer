@@ -1350,6 +1350,8 @@
 
                     <painter-dialog v-if="painterDialogOpen && painterSummary" v-bind:udims="painterUdims" v-on:update:udims="painterUdimsChanged.next($event)" v-model:texture-size="painterTextureSize"
                         v-bind:materials="painterSummary.materials" v-bind:exporting="exporting" v-bind:status="painterStatus"
+                        v-bind:textures-available="painterTexturesAvailable" v-bind:textures-running="textureExportRunning"
+                        v-on:export-textures="painterTexturesRequested.next($event)" v-on:cancel-textures="textureExportCancelled.next()"
                         v-on:export="exportPainterRequested.next()" v-on:close="painterDialogOpen = false"></painter-dialog>
 
                     <livery-dialog v-if="liveryDialogOpen" v-bind:form="liveryForm" v-bind:choices="liveryChoices" v-bind:check="liveryCheck"

@@ -35,6 +35,9 @@ paint across them and use one layer stack.
 - A texture set has one shader, so only materials that are blended the same way fit into a UDIM:
   opaque, transparent, or decals with the same blend factors.
 - The viewer remembers the UDIMs per model. Tiles of hidden materials are kept but not exported.
+- *Export textures of ticked* in this dialog writes the package's original textures of the materials
+  you ticked, also inside UDIMs, at full size as .png with their MSFS settings (.png.xml)
+  directly into the folder you pick.
 - Painter can't add UDIMs to an existing project, so define them before the export.
 - With UDIMs, Painter accepts only triangles inside a tile. Materials that repeat their texture are
   cut at the texture's edges, which adds triangles.

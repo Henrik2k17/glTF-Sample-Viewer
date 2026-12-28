@@ -1291,6 +1291,8 @@ $checker: repeating-conic-gradient(#555 0% 25%, #3a3a3a 0% 50%) 50% / 12px 12px;
     align-items: center;
     justify-content: center;
 }
+/* Questions asked from it */
+.dialog.modal { z-index: 110; }
 .textureViewerPanel {
     width: min(92vw, 1100px);
     max-height: 92vh;

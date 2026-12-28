@@ -10,8 +10,9 @@ const CompiledTexture = /\.ktx2$/i;
  * The package textures an assembled preset uses.
  * @param {object} json the merged glTF (see assemblePreset)
  * @param {PackageFiles} files
- * @returns {Map<string, {slots: Set<string>, items: Set<string>}>} path of the .ktx2 -> the slots
- *   materials use it for, and the ids of the preset's entries these materials are from
+ * @returns {Map<string, {slots: Set<string>, items: Set<string>, materials: Set<number>}>} path of
+ *   the .ktx2 -> the slots materials use it for, the ids of the preset's entries these materials
+ *   are from, and the indices of the materials
  */
 function presetTextures(json, files) {
     const pathOfUrl = new Map(
@@ -21,10 +22,10 @@ function presetTextures(json, files) {
     const pathOfImage = (json.images ?? []).map((image) => pathOfUrl.get(image.extras?.sourcePath));
     for (const path of pathOfImage) {
         if (path !== undefined) {
-            textures.set(path, { slots: new Set(), items: new Set() });
+            textures.set(path, { slots: new Set(), items: new Set(), materials: new Set() });
         }
     }
-    for (const material of json.materials ?? []) {
+    for (const [materialIndex, material] of (json.materials ?? []).entries()) {
         for (const [index, slot] of materialTextureSlots(material)) {
             const texture = json.textures?.[index];
             const sources = [texture?.source, ...Object.values(texture?.extensions ?? {}).map((e) => e?.source)];
@@ -32,6 +33,7 @@ function presetTextures(json, files) {
                 const usage = textures.get(pathOfImage[source]);
                 usage?.slots.add(slot);
                 usage?.items.add(material.extras?.msfsPackageItem);
+                usage?.materials.add(materialIndex);
             }
         }
     }
@@ -61,6 +63,25 @@ function imagePaths(paths) {
         }
         taken.add(image.toLowerCase());
         result.set(path, image);
+    }
+    return result;
+}
+
+/**
+ * The images without their folders. Files of the same name are numbered: X.png, X (2).png
+ * @param {Map<string, string>} images see imagePaths
+ */
+function withoutFolders(images) {
+    const taken = new Set();
+    const result = new Map();
+    for (const [path, image] of images) {
+        const base = image.split("/").pop();
+        let name = base;
+        for (let number = 2; taken.has(name.toLowerCase()); number++) {
+            name = base.replace(/\.png$/i, ` (${number})$&`);
+        }
+        taken.add(name.toLowerCase());
+        result.set(path, name);
     }
     return result;
 }
@@ -164,28 +185,63 @@ async function convertTextures({ files, images, usage, convert, parallel, onProg
     return { exported, problems };
 }
 
+/** Files of a folder that exporting these images would replace. */
+async function filesToReplace(folder, images) {
+    const names = new Set(images.flatMap((image) => [image, `${image}.xml`, `${image}.FLAGS`]).map((name) => name.toLowerCase()));
+    const found = [];
+    for await (const name of folder.keys()) {
+        if (names.has(name.toLowerCase())) {
+            found.push(name);
+        }
+    }
+    return found;
+}
+
 /**
- * Exports textures of a package as .png into a new folder.
+ * Exports textures of a package as .png, in the package's folder structure into a new folder, or
+ * all directly into the given one.
  * @param {object} options those of convertTextures without images and write, and:
- * @param {FileSystemDirectoryHandle} options.directory the new folder is created in it
- * @param {string} options.name name of the new folder
+ * @param {FileSystemDirectoryHandle} options.directory
+ * @param {string} [options.newFolder] name of the folder to create; without it the files go
+ *   directly into the directory
  * @param {string[]} options.paths the .ktx2 files to export
- * @returns {Promise<{folder: string, exported: number, renamed: string[], problems: string[]}>}
+ * @param {(count: number) => Promise<boolean>} options.confirmReplace asked if files directly in
+ *   the directory would be replaced; if false, an AbortError is thrown
+ * @returns {Promise<{folder: string, exported: number, renamed: string[], numbered: string[], problems: string[]}>}
  */
-async function exportTextures({ directory, name, paths, ...options }) {
-    const root = await createNewFolder(directory, name);
+async function exportTextures({ directory, newFolder, paths, confirmReplace, ...options }) {
     const images = imagePaths(paths);
+    const written = newFolder === undefined ? withoutFolders(images) : images;
+    let root = directory;
+    if (newFolder !== undefined) {
+        root = await createNewFolder(directory, newFolder);
+    } else {
+        const { length: count } = await filesToReplace(directory, [...written.values()]);
+        if (count > 0 && !(await confirmReplace(count))) {
+            throw new DOMException("Files would be replaced", "AbortError");
+        }
+    }
     const { exported, problems } = await convertTextures({
         ...options,
-        images,
+        images: written,
         write: (path, content) => writeFile(root, path, content)
     });
     const renamed = exported
         .map((path) => [path.replace(CompiledTexture, ""), images.get(path)])
         .filter(([source, image]) => source.toLowerCase() !== image.toLowerCase())
         .map(([source, image]) => `${source} -> ${image.split("/").pop()}`);
-    if (renamed.length > 0 || problems.length > 0) {
+    const numbered = exported
+        .filter((path) => written.get(path).split("/").pop() !== images.get(path).split("/").pop())
+        .map((path) => `${images.get(path)} -> ${written.get(path)}`);
+    if (renamed.length > 0 || numbered.length > 0 || problems.length > 0) {
         const notes = [];
+        if (numbered.length > 0) {
+            notes.push(
+                "The package has several textures with these names in different folders, so they were numbered:",
+                ...numbered,
+                ""
+            );
+        }
         if (renamed.length > 0) {
             notes.push(
                 "These textures were not built from .png files. Rebuilt from the exported .png they get another",
@@ -199,7 +255,7 @@ async function exportTextures({ directory, name, paths, ...options }) {
         }
         await writeFile(root, "export_notes.txt", notes.join("\r\n"));
     }
-    return { folder: root.name, exported: exported.length, renamed, problems };
+    return { folder: root.name, exported: exported.length, renamed, numbered, problems };
 }
 
 export { convertTextures, exportTextures, imagePaths, packageTextures, presetTextures };
