@@ -1,7 +1,7 @@
 # MSFS GLB projects in Substance 3D Painter
 
 `msfs_glb_project.py` is a plugin for Substance 3D Painter (tested with 12.2). It creates a project
-from a GLB saved with **Export for Substance Painter** on the viewer's Models tab, with one texture
+from a GLB saved with **Export for Substance Painter** on the viewer's Liveries tab, with one texture
 set per material or UDIM and all PBR textures assigned. It also exports the painted textures under
 their original names.
 
@@ -13,11 +13,11 @@ their original names.
 ## Use
 
 1. In the viewer, load a model and hide the parts you don't want to paint. Then choose
-   *UDIMs and export...* on the Models tab, combine materials if you like (see below) and export.
+   *UDIMs and export...* on the Liveries tab, combine materials if you like (see below) and export.
 2. In Painter, choose *File > New project from MSFS GLB...* and select the file. If Painter has just
    started, wait until it has loaded its library.
-3. When you are done, choose *File > Export MSFS textures...*, choose the resolution
-   of each texture set, and then a folder.
+3. When you are done, choose *File > Export MSFS textures...*, tick the texture sets to export,
+   choose the resolution of each, and then a folder.
 
 The textures are in the layer *Imported textures* of each texture set; paint on the layers above it.
 
@@ -47,6 +47,7 @@ one file per tile and texture.
 Writes PNG files named like the textures the materials came from, in the layout MSFS uses: base color
 (with opacity for transparent materials), COMP (occlusion, roughness, metallic), normal and emissive.
 
+- Only ticked texture sets are exported. The selection is stored in the project.
 - *Same as texture set* gives each file the resolution of its texture set or tile. Any other
   resolution applies to all files of the texture set, including all tiles of a UDIM. The choices are
   stored in the project.
@@ -58,6 +59,8 @@ Writes PNG files named like the textures the materials came from, in the layout 
   the plugin hides its *Material tint* layers and Painter's *Multiply factors*.
 - A texture used by several materials is written once, from the first of them. The plugin lists these
   textures, and the viewer's dialog marks them as *shared texture*: paint them on one material only.
+  If the material that writes one isn't ticked, the texture isn't written; the plugin then tells you
+  which one to tick.
 - Materials without a texture have no file. What you paint on them isn't exported.
 
 ## Transparent materials

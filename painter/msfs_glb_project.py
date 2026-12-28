@@ -430,7 +430,10 @@ def texture_maps(entry, stack):
 
 
 def export_config(entries, folder):
-    """Returns the export configuration and the names of textures several materials share."""
+    """
+    Returns the export configuration and the textures several materials share: name -> (texture
+    set that writes it, all texture sets that use it).
+    """
     texture_sets = {item.original_name: item for item in textureset.all_texture_sets()}
     config = {
         "exportPath": folder,
@@ -438,8 +441,8 @@ def export_config(entries, folder):
         "exportPresets": [],
         "exportList": [],
     }
-    written = set()
-    shared = []
+    users = {}  # lower case name -> texture sets, the first one writes it
+    shared = {}
     # Transparent materials first: only they have the alpha of a texture shared with opaque ones
     for entry in sorted(entries, key=lambda entry: not entry["alpha"]):
         texture_set = texture_sets.get(entry["textureSet"])
@@ -447,11 +450,12 @@ def export_config(entries, folder):
             continue
         maps = []
         for name, export_map in texture_maps(entry, texture_set.all_stacks()[0]).items():
-            if name.lower() in written:
-                shared.append(name)
+            sets = users.setdefault(name.lower(), [])
+            if sets:
+                shared[name] = (sets[0], sets)
             else:
-                written.add(name.lower())
                 maps.append(export_map)
+            sets.append(texture_set.name)
         if not maps:
             continue
         preset = f"msfs{len(config['exportPresets'])}"
@@ -461,7 +465,7 @@ def export_config(entries, folder):
             tile = entry["udim"] - 1001
             item["filter"] = {"uvTiles": [[tile % 10, tile // 10]]}
         config["exportList"].append(item)
-    return config, sorted(set(shared))
+    return config, shared
 
 
 def tint_nodes():
@@ -662,12 +666,13 @@ def on_action():
         show_error(f"The project could not be created.\n\n{error}")
 
 
-class ResolutionDialog(QtWidgets.QDialog):
-    """Asks for the export resolution of each texture set."""
+class ExportDialog(QtWidgets.QDialog):
+    """Asks which texture sets to export, and the resolution of each."""
 
-    def __init__(self, texture_sets, widths):
+    def __init__(self, texture_sets, widths, skipped):
         super().__init__(ui.get_main_window())
         self.setWindowTitle(EXPORT_TITLE)
+        self.checks = {}  # texture set name -> its checkbox
         self.boxes = {}  # texture set name -> its combo box
 
         rows = QtWidgets.QWidget()
@@ -681,7 +686,13 @@ class ResolutionDialog(QtWidgets.QDialog):
             box.setFocusPolicy(QtCore.Qt.StrongFocus)
             box.wheelEvent = lambda event: event.ignore()  # scrolls the list instead
             self.boxes[texture_set.name] = box
-            form.addRow(texture_set.name, box)
+            check = QtWidgets.QCheckBox(texture_set.name.replace("&", "&&"))  # & marks a shortcut
+            check.toggled.connect(box.setEnabled)
+            check.setChecked(texture_set.name not in skipped)
+            box.setEnabled(check.isChecked())
+            check.clicked.connect(self.update_selection)
+            self.checks[texture_set.name] = check
+            form.addRow(check, box)
 
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
@@ -694,10 +705,14 @@ class ResolutionDialog(QtWidgets.QDialog):
         all_box.activated.connect(self.set_all)
         all_row = QtWidgets.QFormLayout()
         all_row.addRow("Set all to", all_box)
+        self.all_check = QtWidgets.QCheckBox()
+        self.all_check.clicked.connect(self.check_all)
+        all_row.addRow(self.all_check)
 
         standard = QtWidgets.QDialogButtonBox.StandardButton
         buttons = QtWidgets.QDialogButtonBox(standard.Ok | standard.Cancel)
-        buttons.button(standard.Ok).setText("Choose folder...")
+        self.ok_button = buttons.button(standard.Ok)
+        self.ok_button.setText("Choose folder...")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
@@ -706,6 +721,27 @@ class ResolutionDialog(QtWidgets.QDialog):
         layout.addWidget(scroll)
         layout.addWidget(buttons)
         self.resize(480, 600)
+        self.update_selection()
+
+    def check_all(self):
+        """Ticks all texture sets, or none if all are ticked."""
+        checked = len(self.skipped()) > 0
+        for check in self.checks.values():
+            check.setChecked(checked)
+        self.update_selection()
+
+    def update_selection(self):
+        total = len(self.checks)
+        count = total - len(self.skipped())
+        state = QtCore.Qt.CheckState
+        some = state.PartiallyChecked if count > 0 else state.Unchecked
+        self.all_check.setCheckState(state.Checked if count == total else some)
+        self.all_check.setText(f"All texture sets ({count} of {total} selected)")
+        self.ok_button.setEnabled(count > 0)
+
+    def skipped(self):
+        """Names of the texture sets that aren't ticked."""
+        return [name for name, check in self.checks.items() if not check.isChecked()]
 
     def set_all(self, index):
         for box in self.boxes.values():
@@ -734,11 +770,21 @@ def on_export_action():
     config, shared = export_config(json.loads(entries), "")
     exported = {item["rootPath"] for item in config["exportList"]}
     texture_sets = [item for item in textureset.all_texture_sets() if item.name in exported]
-    dialog = ResolutionDialog(texture_sets, json.loads(metadata.get("resolutions") or "{}"))
+    dialog = ExportDialog(
+        texture_sets,
+        json.loads(metadata.get("resolutions") or "{}"),
+        json.loads(metadata.get("skipped") or "[]"),
+    )
     if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
         return
     widths = dialog.widths()
+    skipped = dialog.skipped()
     metadata.set("resolutions", json.dumps(widths))  # preselected the next time
+    metadata.set("skipped", json.dumps(skipped))
+    # Only now, so that a shared texture is always written from the same texture set: from another
+    # one it would replace the painted file with an unpainted one.
+    config["exportList"] = [i for i in config["exportList"] if i["rootPath"] not in skipped]
+    exported.difference_update(skipped)
     folder = QtWidgets.QFileDialog.getExistingDirectory(ui.get_main_window(), EXPORT_TITLE)
     if not folder:
         return
@@ -750,14 +796,28 @@ def on_export_action():
             return
         written, problems = export_textures(config, widths)
         text = "\n\n".join([f"{len(written)} textures written to\n{folder}", *problems])
-        if shared:
-            text += (
-                "\n\nUsed by several materials, written from the first one only:\n"
-                + "\n".join(shared)
-            )
+        text += shared_notes(shared, exported)
         QtWidgets.QMessageBox.information(ui.get_main_window(), EXPORT_TITLE, text)
     except Exception as error:
         show_error(f"The textures could not be exported.\n\n{error}", EXPORT_TITLE)
+
+
+def shared_notes(shared, exported):
+    """What to know about shared textures the exported texture sets use."""
+    written, missing = [], []
+    for name, (writer, users) in sorted(shared.items()):
+        if writer in exported:
+            written.append(name)
+        elif exported.intersection(users):
+            missing.append(f"{name}: tick {writer}")
+    text = ""
+    if written:
+        text += "\n\nUsed by several materials, written from the first one only:\n"
+        text += "\n".join(written)
+    if missing:
+        text += "\n\nNot written, as they belong to a texture set that isn't ticked:\n"
+        text += "\n".join(missing)
+    return text
 
 
 def confirm(text):
