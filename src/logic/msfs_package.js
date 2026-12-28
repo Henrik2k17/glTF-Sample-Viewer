@@ -5,11 +5,21 @@
 // attachment.cfg can [inherit] those of another attachment. The base exterior/interior models
 // come from common/model/model.cfg.
 //
-// The viewer loads LOD 0 of every model and merges all glTFs into one, so that the Inspector,
-// Materials and Animations tabs work on the whole SimObject. Every attachment gets a wrapper node
-// (KHR_node_visibility, to toggle it) under its attach_to_node.
+// The viewer loads LOD 0 of every model (or the next one the package has) and merges all glTFs
+// into one, so that the Inspector, Materials and Animations tabs work on the whole SimObject.
+// Every attachment gets a wrapper node (KHR_node_visibility, to toggle it) under its
+// attach_to_node.
+//
+// Non-modular SimObjects (the MSFS 2020 layout, still valid in 2024) have an aircraft.cfg or
+// sim.cfg in their own folder. Each [FLTSIM.N] is a variation with its model.<model> and
+// texture.<texture> folders; they are offered like presets.
+//
+// A model XML can attach further models to its nodes itself (<AttachModel>, <ModelAttachments>).
+
+import { sanitizeBehaviorXml } from "./msfs_behavior_templates.js";
 
 const VirtualPrefix = "/__msfs_package__/";
+const ConfigArchive = "minimal.fsarchive";
 
 /** Normalizes a package path: forward slashes, no "." or ".." segments, no leading slash. */
 function normalizePath(path) {
@@ -31,7 +41,10 @@ const folderOf = (path) => path.substring(0, path.lastIndexOf("/") + 1);
 const baseName = (path) => path.substring(path.lastIndexOf("/") + 1);
 const joinPath = (folder, relative) => normalizePath(folder + "/" + relative);
 
-/** The files of one package, looked up case-insensitively like the sim does. */
+/**
+ * The files of one package, looked up case-insensitively like the sim does. Zlib-compressed
+ * files (X.gltf.fsc, X.bin.fsc) are listed and read as X.gltf and X.bin.
+ */
 class PackageFiles {
     /**
      * @param {string[]} paths all file paths relative to the package root
@@ -39,10 +52,57 @@ class PackageFiles {
      * @param {string} label shown in the UI
      */
     constructor(paths, urlFor, label) {
-        this.paths = new Map(paths.map((path) => [normalizePath(path).toLowerCase(), normalizePath(path)]));
+        this.paths = new Map(); // lower case path -> path
+        this.compressed = new Set(); // lower case paths (without .fsc) of the compressed files
+        this.add(paths);
         this.urlFor = urlFor;
         this.label = label;
         this.mounts = new Map(); // lower case folder -> base URL, see mount
+        this.archived = new Set(); // lower case paths of the files read from ConfigArchive
+        this.archiveUrl = undefined; // their base URL
+    }
+
+    /**
+     * Adds the files of minimal.fsarchive: the sim's own packages have their .cfg files in it.
+     * Format: 32 bytes header (index length at 12), JSON index, contents. The other archives of
+     * these packages (e.g. with the model XMLs) are encrypted and stay closed.
+     */
+    async openConfigArchive() {
+        if (!this.has(ConfigArchive)) {
+            return;
+        }
+        const archive = await (await this.read(ConfigArchive)).blob();
+        const start = 32;
+        const indexLength = new DataView(await archive.slice(0, start).arrayBuffer()).getUint32(12, true);
+        const indexText = await archive.slice(start, start + indexLength).text();
+        const index = JSON.parse(indexText.replace(/\0+$/, ""));
+        if (index.encryptionSetup?.scheme !== "notEncrypted") {
+            return;
+        }
+        const files = index.fileInfoList
+            .map(({ path, byteOffset, byteSize }) => {
+                const offset = start + indexLength + byteOffset;
+                return [normalizePath(path), archive.slice(offset, offset + byteSize)];
+            })
+            .filter(([path]) => !this.has(path.replace(/\.fsc$/i, "")));
+        this.archiveUrl = virtualUrl(registerVirtualFiles(files));
+        this.archived = new Set(files.map(([path]) => path.toLowerCase()));
+        this.add(files.map(([path]) => path));
+        this.folders = undefined;
+    }
+
+    add(paths) {
+        const isCompressed = (path) => /\.fsc$/i.test(path);
+        for (const path of paths.map(normalizePath).filter((path) => !isCompressed(path))) {
+            this.paths.set(path.toLowerCase(), path);
+        }
+        for (const path of paths.map(normalizePath).filter(isCompressed)) {
+            const name = path.slice(0, -".fsc".length);
+            if (!this.paths.has(name.toLowerCase())) {
+                this.paths.set(name.toLowerCase(), name);
+                this.compressed.add(name.toLowerCase());
+            }
+        }
     }
 
     /**
@@ -55,9 +115,10 @@ class PackageFiles {
         const root = normalizePath(folder);
         for (const path of this.list(root)) {
             this.paths.delete(path.toLowerCase());
+            this.compressed.delete(path.toLowerCase());
         }
         const files = entries.map(([path, file]) => [`${root}/${normalizePath(path)}`, file]);
-        files.forEach(([path]) => this.paths.set(path.toLowerCase(), path));
+        this.add(files.map(([path]) => path));
         this.folders = undefined;
         this.mounts.set(root.toLowerCase(), virtualUrl(registerVirtualFiles(files)));
     }
@@ -90,18 +151,30 @@ class PackageFiles {
         return this.folders.has(normalizePath(path).toLowerCase());
     }
 
-    url(path) {
-        const stored = this.resolve(path) ?? normalizePath(path);
-        const mount = this.mountOf(stored);
-        return mount === undefined ? this.urlFor(stored) : mount + encodePath(stored);
+    isCompressed(path) {
+        return this.compressed.has(normalizePath(path).toLowerCase());
     }
 
-    async text(path) {
+    /** URL of the file as it is stored: ends with .fsc if it is compressed. */
+    url(path) {
+        const stored = (this.resolve(path) ?? normalizePath(path)) + (this.isCompressed(path) ? ".fsc" : "");
+        const base = this.archived.has(stored.toLowerCase()) ? this.archiveUrl : this.mountOf(stored);
+        return base === undefined ? this.urlFor(stored) : base + encodePath(stored);
+    }
+
+    /** @returns {Promise<Response>} the uncompressed content */
+    async read(path) {
         const response = await fetch(this.url(path));
         if (!response.ok) {
             throw new Error(`${path}: ${response.status} ${response.statusText}`);
         }
-        return await response.text();
+        return this.isCompressed(path)
+            ? new Response(response.body.pipeThrough(new DecompressionStream("deflate")))
+            : response;
+    }
+
+    async text(path) {
+        return await (await this.read(path)).text();
     }
 
     /** Paths below a folder ("" for all). */
@@ -127,7 +200,9 @@ class PackageFiles {
         const layout = await response.json();
         const paths = (layout.content ?? []).map((entry) => entry.path);
         const label = base.pathname.split("/").filter((part) => part !== "").pop() ?? base.href;
-        return [new PackageFiles(paths, (path) => new URL(encodePath(path), base).href, label)];
+        const files = new PackageFiles(paths, (path) => new URL(encodePath(path), base).href, label);
+        await openArchive(files);
+        return [files];
     }
 
     /**
@@ -174,7 +249,7 @@ class PackageFiles {
                 }
             }
         }
-        return [...roots.entries()].map(([root, files]) => {
+        const packages = [...roots.entries()].map(([root, files]) => {
             const base = virtualUrl(registerVirtualFiles(files));
             return new PackageFiles(
                 files.map(([path]) => path),
@@ -182,19 +257,44 @@ class PackageFiles {
                 (label + "/" + root).replace(/\/$/, "")
             );
         });
+        await Promise.all(packages.map(openArchive));
+        return packages;
     }
 }
+
+/** A damaged archive doesn't keep the package's other files from being used. */
+const openArchive = (files) =>
+    files.openConfigArchive().catch((error) => console.warn(`${files.label}: ${ConfigArchive}`, error));
 
 const encodePath = (path) => path.split("/").map(encodeURIComponent).join("/");
 
 /**
- * SimObject folders (those with presets/.../config/attached_objects.cfg) among files picked
- * below a package root, with the package path they have: SimObjects/<category>/<name>/, read
+ * SimObject folders among files picked below a package root, with the package path they have.
+ * Modular ones (presets/.../config/attached_objects.cfg): SimObjects/<category>/<name>/, read
  * from the preset's attachment paths (e.g. attachment_root = "SimObjects/Airplanes/DA62_SDK/...").
+ * Non-modular ones (aircraft.cfg or sim.cfg in the folder) can use the models and textures of
+ * the SimObjects next to them, so the folder they are in is mapped: SimObjects/<category>/.
  * @returns {Promise<Array<[string, string]>>} [folder in the picked files, package path]
  */
 async function findSimObjectFolders(entries, label) {
     const found = new Map();
+    for (const [path] of entries) {
+        const match = /^((?:.*\/)?)(aircraft|sim)\.cfg$/i.exec(path);
+        if (match === null || /(^|\/)config\/$/i.test(match[1])) {
+            continue; // presets/.../config and common/config belong to a modular SimObject
+        }
+        const segments = match[1].split("/").filter((segment) => segment !== "");
+        const anyCategory = /^aircraft$/i.test(match[2]) ? "Airplanes" : "Misc";
+        if (segments.length === 0) {
+            // the SimObject itself was picked
+            found.set("", ["", `SimObjects/${anyCategory}/${label}/`]);
+        } else {
+            // a dropped folder is part of the paths, a picked one is only the label
+            const parent = segments.slice(0, -1).map((segment) => segment + "/").join("");
+            const category = segments.at(-2) ?? (segments[0] === label ? anyCategory : label);
+            found.set(parent.toLowerCase(), [parent, `SimObjects/${category}/`]);
+        }
+    }
     for (const [path, file] of entries) {
         const match = /(^|\/)presets\/.+\/config\/attached_objects\.cfg$/i.exec(path);
         if (match === null) {
@@ -287,7 +387,7 @@ function installFetchShim() {
  * Lists a picked folder (File System Access API) as [relative path, FileSystemFileHandle].
  * Version control and build cache folders are skipped.
  */
-const ProbedCfgNames = ["attached_objects.cfg", "aircraft.cfg", "model.cfg", "attachment.cfg", "texture.cfg"];
+const ProbedCfgNames = ["attached_objects.cfg", "aircraft.cfg", "sim.cfg", "model.cfg", "attachment.cfg", "texture.cfg"];
 
 async function scanDirectory(directory, onProgress) {
     // Each folder is listed completely before its subfolders are (no listing is held open
@@ -406,21 +506,97 @@ async function readCfg(files, path) {
     return parseCfg(await files.text(path));
 }
 
-/** All presets of all SimObjects in the packages. */
+/** The aircraft.cfg or sim.cfg in a folder (path with a trailing slash). */
+const objectCfgPath = (files, folder) => files.resolve(folder + "aircraft.cfg") ?? files.resolve(folder + "sim.cfg");
+
+/**
+ * The variations of a non-modular SimObject: [FLTSIM.N] of its aircraft.cfg or sim.cfg. An empty
+ * model or texture is the folder without a suffix. [VARIATION] base_container is the SimObject a
+ * livery is made for: what the livery doesn't have itself comes from there.
+ * @returns {Promise<object[]>} empty for a SimObject without any model (e.g. the seats of a cockpit,
+ *   which only have interactions)
+ */
+async function findVariations(files, cfgPath) {
+    const simObject = folderOf(cfgPath).replace(/\/$/, "");
+    const cfg = await readCfg(files, cfgPath);
+    const base = cfg.get("variation")?.get("base_container");
+    const containers = base ? [simObject, joinPath(simObject, base)] : [simObject];
+    const folders = (name, suffix) =>
+        containers.map((container) => `${container}/${name}${suffix ? `.${suffix}` : ""}`);
+    const variations = numberedSections(cfg, "fltsim").map((fltsim, index) => {
+        const [model, texture] = [fltsim.get("model"), fltsim.get("texture")];
+        const title = fltsim.get("title") || `${baseName(simObject)} ${index}`;
+        return {
+            id: `${files.label}|${simObject}|${index}`,
+            files,
+            simObject,
+            modelFolders: folders("model", model),
+            variationTextureFolders: folders("texture", texture),
+            textureFolders: folders("texture"),
+            name: title,
+            title,
+            group: `${files.label} › ${baseName(simObject)}`
+        };
+    });
+    // Stops at the first model: a SimObject can have thousands of variations
+    for (const { modelFolders } of variations) {
+        if ((await readModelEntries(files, modelFolders)).length > 0) {
+            return variations;
+        }
+    }
+    return [];
+}
+
+/** The models of a model.cfg ([models] exterior = exterior.xml): [name, path of the XML]. */
+async function readModelEntries(files, modelFolders) {
+    const folder = modelFolders.find((candidate) => files.has(candidate + "/model.cfg"));
+    const cfg = folder === undefined ? undefined : await readCfg(files, folder + "/model.cfg").catch(() => undefined);
+    return [...(cfg?.get("models") ?? [])]
+        .filter(([, xml]) => xml !== "")
+        .map(([model, xml]) => [model, joinPath(folder, xml)]);
+}
+
+/**
+ * All presets of all modular SimObjects in the packages, and all variations of the others.
+ * @returns {Promise<object[]>} { id, files, simObject, name, title, group, modelFolders: the first
+ *   one with a model.cfg is used; textureFolders: where textures are looked up last; modular
+ *   only: folder; non-modular only: variationTextureFolders }
+ */
 async function findPresets(packages) {
     const presets = [];
     for (const files of packages) {
+        const presetFolders = new Set();
         for (const path of files.list()) {
-            const match = /^(simobjects\/[^/]+\/[^/]+)\/presets\/(.+)\/config\/attached_objects\.cfg$/i.exec(path);
+            if (/^simobjects\/[^/]+\/[^/]+\/(aircraft|sim)\.cfg$/i.test(path)) {
+                if (path === objectCfgPath(files, folderOf(path))) {
+                    try {
+                        presets.push(...(await findVariations(files, path)));
+                    } catch (error) {
+                        console.warn("MSFS package:", error); // the other SimObjects are still offered
+                    }
+                }
+                continue;
+            }
+            // attached_objects.cfg is optional: without it, a preset is just the common model
+            const match =
+                /^(simobjects\/[^/]+\/[^/]+)\/presets\/(.+)\/config\/(attached_objects|aircraft|sim)\.cfg$/i.exec(path);
             if (match === null) {
                 continue;
             }
             const simObject = path.substring(0, match[1].length);
-            const presetFolder = path.substring(0, path.length - "config/attached_objects.cfg".length);
+            const presetFolder = folderOf(path).slice(0, -"config/".length);
+            const modelFolders = [simObject + "/common/model"];
+            if (
+                presetFolders.has(presetFolder.toLowerCase()) ||
+                (!files.has(presetFolder + "config/attached_objects.cfg") && !files.has(modelFolders[0] + "/model.cfg"))
+            ) {
+                continue;
+            }
+            presetFolders.add(presetFolder.toLowerCase());
             let title = baseName(match[2]);
             try {
-                const aircraft = await readCfg(files, presetFolder + "config/aircraft.cfg");
-                const fltsim = aircraft?.get("fltsim.0");
+                const cfgPath = objectCfgPath(files, presetFolder + "config/");
+                const fltsim = cfgPath === undefined ? undefined : (await readCfg(files, cfgPath)).get("fltsim.0");
                 // title is unique per preset; ui_variation is not (e.g. "Standard")
                 title = fltsim?.get("title") || fltsim?.get("ui_variation") || title;
             } catch {
@@ -431,54 +607,340 @@ async function findPresets(packages) {
                 files,
                 simObject,
                 folder: presetFolder,
+                modelFolders,
+                // e.g. the Saab 340's, whose texture.cfg lists common/texture for all attachments
+                textureFolders: [presetFolder + "texture"],
                 name: baseName(match[2]),
                 title,
                 group: `${files.label} › ${baseName(simObject)}`
             });
         }
     }
-    return presets.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
+    // modular ones first: the others in such a package are accessories (e.g. ground equipment)
+    const isVariation = (preset) => (preset.folder === undefined ? 1 : 0);
+    return presets.sort(
+        (a, b) => isVariation(a) - isVariation(b) || a.group.localeCompare(b.group) || a.name.localeCompare(b.name)
+    );
 }
 
 const elementsByName = (parent, name) =>
     [...parent.children].filter((element) => element.localName.toLowerCase() === name);
 
+const attributeOf = (element, name) =>
+    [...element.attributes].find((attribute) => attribute.localName.toLowerCase() === name)?.value;
+
 /**
- * The glTFs of LOD 0 of a model XML (<LODS Template="..."> plus the LOD's ModelFile and
- * MergeModel entries). Paths relative to the package root.
+ * The path of a glTF, or of its next LOD in the package if it isn't there (X_LOD00.gltf ->
+ * X_LOD01.gltf): the sim's own packages often come without LOD 0.
+ */
+function availableLod(files, path) {
+    const match = /^(.*lod_?)(\d+)(\.gltf)$/i.exec(path);
+    if (files.has(path) || match === null) {
+        return path;
+    }
+    for (let lod = Number(match[2]) + 1; lod < 10; lod++) {
+        for (const digits of [`${lod}`, `0${lod}`]) {
+            if (files.has(match[1] + digits + match[3])) {
+                return match[1] + digits + match[3];
+            }
+        }
+    }
+    return path;
+}
+
+/**
+ * The model a missing model XML most likely stands for: the glTF named like the XML, or the only
+ * one in its folder. For the sim's own packages, whose model XMLs are encrypted.
+ * @returns {{gltfs: string[], attachments: object[], note?: string}} see readModelXml
+ */
+function guessModel(files, xmlPath) {
+    const folder = folderOf(xmlPath);
+    const models = new Map(
+        [...mostDetailedModels(files, folder)].filter(([name]) => !name.substring(folder.length).includes("/"))
+    );
+    const xmlName = baseName(xmlPath);
+    if (models.size === 0) {
+        return { gltfs: [], attachments: [], note: `${xmlName} is encrypted; there are no models in its folder` };
+    }
+    // X_LOD00.xml for X_LOD01.gltf, TireRearLeft.xml for TireRear.gltf, X.xml for X_EmirAir.gltf
+    const wanted = xmlPath.replace(/(?:[-_]?lod_?\d+)?\.xml$/i, "").toLowerCase();
+    const similar = [...models.keys()].filter((name) => name.startsWith(wanted) || wanted.startsWith(name));
+    const found =
+        models.get(wanted) ??
+        (similar.length === 1 ? models.get(similar[0]) : undefined) ??
+        (models.size === 1 ? [...models.values()][0] : undefined);
+    if (found === undefined) {
+        throw new Error(`${xmlName} is encrypted, and none of the ${models.size} models in its folder has its name`);
+    }
+    return { gltfs: [found], attachments: [], note: `${xmlName} is encrypted, showing ${baseName(found)} by its name` };
+}
+
+/** A glTF's file name without LOD and extension, lower case. */
+const modelName = (path) => baseName(path).replace(/(?:[-_]?lod_?\d+)?\.gltf$/i, "").toLowerCase();
+
+/** The glTFs below a folder, only the most detailed LOD of each: lower case path without LOD -> path. */
+function mostDetailedModels(files, folder) {
+    const models = new Map();
+    for (const path of files.list(folder)) {
+        const match = /^(.+?)(?:[-_]?lod_?(\d+))?\.gltf$/i.exec(path);
+        if (match === null) {
+            continue;
+        }
+        const name = match[1].toLowerCase();
+        const lod = Number(match[2] ?? 0);
+        if (!models.has(name) || lod < models.get(name).lod) {
+            models.set(name, { lod, path });
+        }
+    }
+    return new Map([...models].map(([name, { path }]) => [name, path]));
+}
+
+/**
+ * Encrypted model XMLs can also use glTFs of other folders, e.g. the 737 MAX's fuselage or the
+ * Saab 340's attach points. Finds them by the attach nodes the tree lacks and adds them to the
+ * attachment all of these hang on if its own model is unknown, otherwise to the base model.
+ */
+async function addModelsWithAttachNodes(files, simObject, items) {
+    const ancestors = new Map(); // item -> the attachments and models it is below, outermost first
+    const walk = (list, above) =>
+        list.forEach((item) => {
+            ancestors.set(item, above);
+            walk(item.children, [...above, item]);
+        });
+    walk(items, []);
+    const nodeNames = async (path) => {
+        try {
+            const { nodes } = JSON.parse(await files.text(path));
+            return new Set((nodes ?? []).map((node) => node.name?.toLowerCase()));
+        } catch {
+            return new Set(); // reported when the model is loaded
+        }
+    };
+    const used = new Set([...ancestors.keys()].flatMap((item) => item.gltfs));
+    const present = await Promise.all([...used].map(nodeNames));
+    let lacking = [...ancestors.keys()].filter(
+        ({ node, external }) => node && !external && !present.some((names) => names.has(node.toLowerCase()))
+    );
+    if (lacking.length === 0) {
+        return;
+    }
+    const paths = [...mostDetailedModels(files, simObject + "/attachments").values()].filter((path) => !used.has(path));
+    const candidates = await Promise.all(paths.map(async (path) => ({ path, names: await nodeNames(path) })));
+    while (lacking.length > 0) {
+        const matches = candidates.map(({ path, names }) => ({
+            path,
+            found: lacking.filter((item) => names.has(item.node.toLowerCase()) && item.model === lacking[0].model)
+        }));
+        const best = matches.reduce((a, b) => (b.found.length > a.found.length ? b : a), { found: [] });
+        if (best.found.length === 0) {
+            lacking = lacking.filter((item) => item.model !== lacking[0].model);
+            continue;
+        }
+        const [first, ...others] = best.found.map((item) => ancestors.get(item));
+        const shared = first.filter((item) => others.every((above) => above.includes(item))).at(-1);
+        const host =
+            shared !== undefined && shared.gltfs.length === 0
+                ? shared
+                : items.find((item) => item.kind === "model" && item.model === best.found[0].model);
+        if (host !== undefined) {
+            host.gltfs.push(best.path);
+            host.note = `Its XML is encrypted, showing ${baseName(best.path)} because it has the attach nodes`;
+        }
+        lacking = lacking.filter((item) => !best.found.includes(item));
+    }
+}
+
+/** The words of an MSFS name, lower case: "Part_A330-300_Fuse" -> part, a330, 300, fuse. */
+const wordsOf = (...names) => new Set(names.flatMap((name) => name.toLowerCase().split(/[^a-z0-9]+/)).filter(Boolean));
+
+/** The folder of an attachment of an attached_objects.cfg, "" if it isn't one of the package. */
+function attachmentRoot(files, values) {
+    // attachment = ".../X/model/X.xml" without a root: the attachment is the folder X
+    const file = normalizePath(values.get("attachment") ?? "");
+    const fileRoot = /^(.+)\/model[^/]*\/[^/]+$/i.exec(file)?.[1] ?? "";
+    return normalizePath(values.get("attachment_root") ?? "") || (files.hasFolder(fileRoot) ? fileRoot : "");
+}
+
+/**
+ * Encrypted model XMLs of Function_* attachments show Part_* models that no .cfg mentions, e.g.
+ * the 747-8's fuselage and most cockpits. Adds each of these to the function of the tree that
+ * its name fits: both interior or both exterior, a word in common, and no word that is only in
+ * the names of other functions (the variants, e.g. "freighter").
+ */
+async function addUnmentionedModels(files, simObject, items) {
+    const mentioned = new Set(); // lower case attachment folders and merged glTFs
+    const functionWords = new Set(); // of all functions, not just this preset's
+    for (const path of files.list(simObject).filter((path) => /\/attached_objects\.cfg$/i.test(path))) {
+        const cfg = await readCfg(files, path).catch(() => undefined);
+        if (cfg === undefined) {
+            continue;
+        }
+        for (const merge of numberedSections(cfg, "merge_model")) {
+            mentioned.add(normalizePath(merge.get("merge_file") ?? "").toLowerCase());
+        }
+        for (const attachment of numberedSections(cfg, "sim_attachment")) {
+            const root = attachmentRoot(files, attachment);
+            mentioned.add(root.toLowerCase());
+            if (/^function/i.test(baseName(root))) {
+                const xml = baseName(attachment.get("attachment_file") ?? attachment.get("attachment") ?? "");
+                wordsOf(baseName(root), xml.replace(/\.xml$/i, "")).forEach((word) => functionWords.add(word));
+            }
+        }
+    }
+
+    const all = flattenTree(items).map(({ item }) => item);
+    const used = new Set(all.flatMap((item) => item.gltfs));
+    const functions = all
+        .filter(({ root, path, external }) => /^function/i.test(baseName(root ?? "")) && !external && !files.has(path))
+        .map((item) => {
+            const names = wordsOf(baseName(item.root), baseName(item.path).replace(/\.xml$/i, ""));
+            return { item, names, words: new Set([...names, ...wordsOf(...item.tags)]) };
+        });
+    const parts = [];
+    for (const [name, path] of mostDetailedModels(files, simObject + "/attachments")) {
+        const root = /^(.+)\/model[^/]*\/[^/]+$/i.exec(name)?.[1] ?? "";
+        if (/^part/i.test(baseName(root)) && !used.has(path) && !mentioned.has(root) && !mentioned.has(path.toLowerCase())) {
+            const words = wordsOf(baseName(root), baseName(name));
+            const isInterior = ["interior", "cockpit", "cabin"].some((word) => words.has(word));
+            parts.push({ name: baseName(name), path, words, model: isInterior ? "interior" : "exterior" });
+        }
+    }
+    const readJson = async (path) => {
+        try {
+            return JSON.parse(await files.text(path));
+        } catch {
+            return {}; // reported when the model is loaded
+        }
+    };
+    const hasMeshes = async (path) => (await readJson(path)).meshes?.length > 0;
+    const add = async (part, anyVariant) => {
+        const extraWords = ({ names }) => [...names].filter((word) => !part.words.has(word)).length;
+        const [host] = functions
+            .filter(
+                ({ item, words }) =>
+                    item.model === part.model &&
+                    [...part.words].some((word) => words.has(word)) &&
+                    (anyVariant || [...part.words].every((word) => words.has(word) || !functionWords.has(word)))
+            )
+            .sort((a, b) => extraWords(a) - extraWords(b));
+        if (host === undefined || !(await hasMeshes(part.path))) {
+            return undefined;
+        }
+        const { item } = host;
+        // The 747-8's Function_Exterior_Passenger has an old model of the same name itself
+        item.gltfs = item.gltfs.filter((path) => modelName(path) !== part.name);
+        item.gltfs.push(part.path);
+        item.note = `Its XML is encrypted, showing ${baseName(part.path)} because its name fits`;
+        return host;
+    };
+    for (const part of parts) {
+        await add(part, false);
+    }
+    // Variants can share a cockpit: the A330-300's own one has no meshes, just nodes of the
+    // A330-200's where they are in the longer A330-300 (and in the A330-300P2F)
+    const shown = [...new Set(all.flatMap((item) => item.gltfs))].filter((path) => wordsOf(modelName(path)).has("cockpit"));
+    if ((await Promise.all(shown.map(hasMeshes))).includes(true)) {
+        return;
+    }
+    const cockpits = parts.filter(({ words }) => words.has("cockpit"));
+    for (const part of cockpits) {
+        const host = await add(part, true);
+        if (host === undefined) {
+            continue;
+        }
+        const isOfVariant = ({ words }) =>
+            [...words].every((word) => !functionWords.has(word) || [...host.names].some((name) => name.startsWith(word)));
+        const own = cockpits.find((other) => other !== part && isOfVariant(other));
+        if (own !== undefined) {
+            host.item.placement = offsetOfRoots(await readJson(part.path), await readJson(own.path));
+        }
+        break;
+    }
+}
+
+/** How far a root node that both glTFs have (same unique ID) is moved in the second one. */
+function offsetOfRoots(from, to) {
+    const rootsOf = ({ nodes = [], scenes = [] }) => scenes.flatMap((scene) => scene.nodes ?? []).map((node) => nodes[node]);
+    const origins = new Map(rootsOf(from).map((node) => [uniqueId(node), node.translation ?? [0, 0, 0]]));
+    return rootsOf(to)
+        .filter((node) => uniqueId(node) !== undefined && origins.has(uniqueId(node)))
+        .map((node) => origins.get(uniqueId(node)).map((value, axis) => (node.translation?.[axis] ?? 0) - value))
+        .find((offset) => offset.some((value) => Math.abs(value) > 0.001));
+}
+
+const lodNote = (path) => `LOD 0 isn't in this package, showing ${baseName(path)}`;
+
+/**
+ * The glTFs of the most detailed LOD of a model XML that the package has (<LODS Template="...">
+ * plus the LOD's ModelFile and MergeModel entries). Paths relative to the package root.
+ * @returns {Promise<{gltfs: string[], attachments: object[], note?: string}>} attachments: the
+ *   LOD's <AttachModel>, as { id, node: name of the node it hangs on, path: its model XML };
+ *   note: set if it isn't LOD 0
  */
 async function readModelXml(files, xmlPath, depth = 0) {
     if (!files.has(xmlPath)) {
+        if (files.archived.size > 0) {
+            return guessModel(files, xmlPath);
+        }
         throw new Error(`model file ${xmlPath} not found`);
     }
-    const doc = new DOMParser().parseFromString(await files.text(xmlPath), "text/xml");
+    // the XML also holds the model's behaviors, whose code often isn't valid XML (a bare &)
+    const doc = new DOMParser().parseFromString(sanitizeBehaviorXml(await files.text(xmlPath)), "text/xml");
     if (doc.querySelector("parsererror") !== null) {
         throw new Error(`${xmlPath} is not valid XML`);
     }
     const folder = folderOf(xmlPath);
     const lods = elementsByName(doc.documentElement, "lods")[0];
-    if (lods === undefined) {
-        return [];
-    }
     const gltfs = [];
-    const template = lods.getAttribute("Template") ?? lods.getAttribute("template");
+    const attachments = [];
+    let note = undefined;
+    if (lods === undefined) {
+        return { gltfs, attachments };
+    }
+    const template = attributeOf(lods, "template");
     if (template && depth < 8) {
-        gltfs.push(...(await readModelXml(files, joinPath(folder, template), depth + 1)));
+        const base = await readModelXml(files, joinPath(folder, template), depth + 1);
+        gltfs.push(...base.gltfs);
+        attachments.push(...base.attachments);
+        note = base.note;
     }
     const lodElements = elementsByName(lods, "lod");
+    const lod0 = lodElements.find((lod) => attributeOf(lod, "index") === "0") ?? lodElements[0];
+    const pathOf = (lod) => {
+        const modelFile = attributeOf(lod, "modelfile");
+        return modelFile ? joinPath(folder, modelFile) : undefined;
+    };
+    const isMissing = (path) => path !== undefined && !files.has(path);
     const first =
-        lodElements.find((lod) => (lod.getAttribute("Index") ?? lod.getAttribute("index")) === "0") ??
-        lodElements[0];
+        lod0 !== undefined && isMissing(pathOf(lod0))
+            ? (lodElements.find((lod) => files.has(pathOf(lod) ?? "")) ?? lod0)
+            : lod0;
     if (first !== undefined) {
-        const modelFile = first.getAttribute("ModelFile") ?? first.getAttribute("modelfile");
-        if (modelFile) {
-            gltfs.push(joinPath(folder, modelFile));
+        const wanted = [pathOf(first), ...elementsByName(first, "mergemodel").map((merge) => joinPath(folder, merge.textContent.trim()))];
+        for (const path of wanted.filter((path) => path !== undefined)) {
+            const available = availableLod(files, path);
+            gltfs.push(available);
+            if (available !== path || first !== lod0) {
+                note ??= lodNote(available);
+            }
         }
-        for (const merge of elementsByName(first, "mergemodel")) {
-            gltfs.push(joinPath(folder, merge.textContent.trim()));
+        // <AttachModel id> in the LOD, <ModelAttachments><ModelAttachment id> with the details
+        const definitions = elementsByName(doc.documentElement, "modelattachments").flatMap((list) =>
+            elementsByName(list, "modelattachment")
+        );
+        for (const reference of elementsByName(first, "attachmodel")) {
+            const id = attributeOf(reference, "id");
+            const definition = definitions.find((element) => attributeOf(element, "id") === id);
+            const textOf = (name) => definition && elementsByName(definition, name)[0]?.textContent.trim();
+            const model = textOf("model");
+            attachments.push({
+                id,
+                node: textOf("attachtonode") || undefined,
+                path: model ? joinPath(folder, model) : undefined
+            });
         }
     }
-    return gltfs;
+    return { gltfs, attachments, note };
 }
 
 /** tag.N values of an attachment.cfg [Tags] section. */
@@ -502,11 +964,51 @@ async function buildPresetTree(preset) {
     let nextId = 0;
     const items = [];
 
-    // Base models (common/model/model.cfg [models] exterior = exterior.xml)
-    const modelFolder = preset.simObject + "/common/model/";
-    const modelCfg = await readCfg(files, modelFolder + "model.cfg").catch(() => undefined);
-    const modelEntries = [...(modelCfg?.get("models") ?? new Map()).entries()];
-    for (const [model, xml] of modelEntries) {
+    // Reads the item's model XML (item.path): its glTFs, and the models attached to it as
+    // children (hosts: the XMLs it is attached to itself).
+    const readModel = async (item, hosts = []) => {
+        const { gltfs, attachments, note } = await readModelXml(files, item.path);
+        item.gltfs = gltfs;
+        item.note = note;
+        const stack = [...hosts, item.path.toLowerCase()];
+        for (const { id, node, path } of attachments) {
+            const child = {
+                id: `i${nextId++}`,
+                kind: "attachment",
+                name: id || (path && baseName(path).replace(/\.xml$/i, "")) || "attached model",
+                model: item.model,
+                node,
+                nodeInParent: true,
+                offset: [0, 0, 0],
+                pbh: [0, 0, 0],
+                scale: 1,
+                gltfs: [],
+                children: [],
+                problems: [],
+                tags: [],
+                path
+            };
+            item.children.push(child);
+            if (path === undefined) {
+                child.problems.push("no <ModelAttachment> with this id and a <Model>");
+            } else if (!files.has(path) && !files.hasFolder(path.split("/").slice(0, 3).join("/"))) {
+                child.external = true;
+                child.note = "In another package: its SimObject isn't part of this one";
+            } else if (stack.includes(path.toLowerCase())) {
+                child.problems.push("attaches itself (cycle), skipped");
+            } else {
+                try {
+                    await readModel(child, stack);
+                } catch (error) {
+                    child.problems.push(error.message);
+                }
+            }
+        }
+    };
+
+    // Base models: model.cfg [models] exterior = exterior.xml, interior = ..., or a single
+    // normal = ... (e.g. ground vehicles). The XML can be in another folder (..\..\other\model\).
+    for (const [model, path] of await readModelEntries(files, preset.modelFolders)) {
         const item = {
             id: `i${nextId++}`,
             kind: "model",
@@ -515,10 +1017,10 @@ async function buildPresetTree(preset) {
             gltfs: [],
             children: [],
             problems: [],
-            path: modelFolder + xml
+            path
         };
         try {
-            item.gltfs = await readModelXml(files, modelFolder + xml);
+            await readModel(item);
         } catch (error) {
             item.problems.push(error.message);
         }
@@ -535,7 +1037,8 @@ async function buildPresetTree(preset) {
                 continue;
             }
             for (const merge of numberedSections(cfg, "merge_model")) {
-                const file = normalizePath(merge.get("merge_file") ?? "");
+                const lod0 = normalizePath(merge.get("merge_file") ?? "");
+                const file = availableLod(files, lod0);
                 children.push({
                     id: `i${nextId++}`,
                     kind: "merge",
@@ -545,27 +1048,32 @@ async function buildPresetTree(preset) {
                     children: [],
                     problems: [],
                     path: file,
+                    note: file === lod0 ? undefined : lodNote(file),
                     source: cfgPath
                 });
             }
             for (const attachment of numberedSections(cfg, "sim_attachment")) {
-                children.push(await readAttachment(attachment, cfgPath, stack));
+                children.push(await readAttachment(attachment, cfgPath, stack, host));
             }
         }
         return children;
     };
 
-    const readAttachment = async (values, cfgPath, stack) => {
-        const root = normalizePath(values.get("attachment_root") ?? "");
+    const readAttachment = async (values, cfgPath, stack, host) => {
+        const file = normalizePath(values.get("attachment") ?? "");
+        const root = attachmentRoot(files, values);
+        // The 747-8 names models that model.cfg doesn't have (e.g. "airframe"): those of the host
+        const model = (values.get("attach_to_model") ?? "exterior").toLowerCase();
+        const isKnown = items.some((item) => item.kind === "model" && item.model === model);
         const item = {
             id: `i${nextId++}`,
             kind: "attachment",
             name:
                 values.get("alias") ||
                 baseName(root) ||
-                baseName(normalizePath(values.get("attachment") ?? "")).replace(/\.xml$/i, "") ||
+                baseName(file).replace(/\.xml$/i, "") ||
                 "attachment",
-            model: (values.get("attach_to_model") ?? "exterior").toLowerCase(),
+            model: isKnown ? model : (host?.model ?? model),
             node: values.get("attach_to_node") || undefined,
             offset: parseVector(values.get("attach_offset"), [0, 0, 0]),
             pbh: parseVector(values.get("attach_pbh"), [0, 0, 0]),
@@ -584,8 +1092,8 @@ async function buildPresetTree(preset) {
         let xml = undefined;
         if (root && values.get("attachment_file")) {
             xml = joinPath(root, values.get("attachment_file"));
-        } else if (values.get("attachment")) {
-            xml = normalizePath(values.get("attachment"));
+        } else if (file) {
+            xml = file;
         }
         // Shared sim content (SimAttachments/...) ships with the sim, not with the package
         item.external = xml !== undefined && !files.has(xml) && /^simattachments\//i.test(xml);
@@ -595,7 +1103,7 @@ async function buildPresetTree(preset) {
                 item.note = "Sim content (SimAttachments), not part of this package";
             } else {
                 try {
-                    item.gltfs = await readModelXml(files, xml);
+                    await readModel(item);
                 } catch (error) {
                     item.problems.push(error.message);
                 }
@@ -622,12 +1130,18 @@ async function buildPresetTree(preset) {
                     }
                 }
             }
-            item.children = await readAttachedObjects(cfgPaths, [...stack, root.toLowerCase()], item);
+            item.children.push(...(await readAttachedObjects(cfgPaths, [...stack, root.toLowerCase()], item)));
         }
         return item;
     };
 
-    items.push(...(await readAttachedObjects([preset.folder + "config/attached_objects.cfg"], [])));
+    if (preset.folder !== undefined) {
+        items.push(...(await readAttachedObjects([preset.folder + "config/attached_objects.cfg"], [])));
+        if (files.archived.size > 0) {
+            await addModelsWithAttachNodes(files, preset.simObject, items);
+            await addUnmentionedModels(files, preset.simObject, items);
+        }
+    }
     return items;
 }
 
@@ -1237,9 +1751,11 @@ function pbhToQuaternion([pitch, bank, heading]) {
  * @param {(done: number, total: number) => void} [progress]
  * @param {object} [livery] from findLiveries: its texture folders come first and its models
  *   (model.<tag>) are merged into the attachments with that tag
+ * @param {boolean} [foldersFirst] whether the attachments' texture folders come before the paths
+ *   in the glTFs. Those can name another variant's textures (the 747-8 freighter: the passenger's).
  * @returns {Promise<object>} the merged glTF JSON
  */
-async function assemblePreset(preset, items, progress, livery = undefined) {
+async function assemblePreset(preset, items, progress, livery = undefined, foldersFirst = false) {
     const files = preset.files;
     const merged = {
         asset: { version: "2.0", generator: "glTF Sample Viewer: MSFS package assembly" },
@@ -1267,9 +1783,11 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
     // variant>, texture.<model entry: exterior / interior>, texture; then the attachment's own
     // folders. Livery models: model.<tag> (attachments) or model.<exterior / interior> (the
     // common models), Livery_LOD00.gltf or the first LOD of livery.xml, merged like MergeModels.
-    const liveryTextureFolders = (item) => {
+    // A variation of a non-modular SimObject has the same role: its texture.<texture> folder
+    // replaces textures that the glTF's URIs find elsewhere (the base livery).
+    const overridingTextureFolders = (item) => {
         if (livery === undefined) {
-            return [];
+            return preset.variationTextureFolders ?? [];
         }
         const names = [
             ...(item.tags ?? []).map((tag) => `texture.${tag}`),
@@ -1292,11 +1810,13 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
             }
             try {
                 if (files.has(`${folder}/livery.xml`)) {
-                    item.liveryGltfs.push(...(await readModelXml(files, `${folder}/livery.xml`)));
+                    item.liveryGltfs.push(...(await readModelXml(files, `${folder}/livery.xml`)).gltfs);
                 } else {
-                    const lod0 = [`${folder}/Livery_LOD00.gltf`, `${folder}/Livery_LOD0.gltf`].find((path) => files.has(path));
-                    if (lod0 !== undefined) {
-                        item.liveryGltfs.push(files.resolve(lod0));
+                    const lod = [`${folder}/Livery_LOD00.gltf`, `${folder}/Livery_LOD0.gltf`]
+                        .map((path) => availableLod(files, path))
+                        .find((path) => files.has(path));
+                    if (lod !== undefined) {
+                        item.liveryGltfs.push(files.resolve(lod));
                     }
                 }
             } catch (error) {
@@ -1318,7 +1838,7 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
                 folders.push(folder);
             }
         };
-        for (const folder of liveryTextureFolders(item)) {
+        for (const folder of overridingTextureFolders(item)) {
             if (files.hasFolder(folder)) {
                 add(files.url(folder) + "/");
             }
@@ -1337,6 +1857,11 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
                         add(files.url(`${root}/${name}`) + "/");
                     }
                 }
+            }
+        }
+        for (const folder of preset.textureFolders ?? []) {
+            if (files.hasFolder(folder)) {
+                add(files.url(folder) + "/");
             }
         }
         return folders.length === 1 ? undefined : folders;
@@ -1364,18 +1889,18 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
         }
         return fallbackCache.get(key);
     };
-    const searchFoldersOf = async (item, gltfPath, liveryOnly = false) => {
+    const searchFoldersOf = async (item, gltfPath, overridingOnly = false) => {
         const modelFolder = folderOf(gltfPath);
-        const candidates = [...liveryTextureFolders(item)];
-        if (liveryOnly) {
-            // just the livery's folders (see resolveImages)
+        const candidates = [...overridingTextureFolders(item)];
+        if (overridingOnly) {
+            // just the livery's or variation's folders (see resolveImages)
         } else if (item.texture) {
             candidates.push(joinPath(modelFolder, `../texture.${item.texture}`));
         }
-        if (!liveryOnly) {
+        if (!overridingOnly) {
             candidates.push(joinPath(modelFolder, "../texture"));
         }
-        for (let owner = liveryOnly ? undefined : item; owner !== undefined; owner = owner.parent) {
+        for (let owner = overridingOnly ? undefined : item; owner !== undefined; owner = owner.parent) {
             // the attachment, then the one it inherits from ([inherit] base)
             for (const root of [owner.root, owner.inherits]) {
                 if (root) {
@@ -1385,6 +1910,9 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
                     candidates.push(`${root}/texture`);
                 }
             }
+        }
+        if (!overridingOnly) {
+            candidates.push(...(preset.textureFolders ?? []));
         }
         const folders = [];
         const add = (folder) => {
@@ -1411,7 +1939,7 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
     };
     const resolveImages = async (json, item, gltfPath) => {
         let folders = undefined;
-        let liveryFolders = undefined;
+        const overriding = await searchFoldersOf(item, gltfPath, true);
         return await Promise.all(
             (json.images ?? []).map(async (image) => {
                 if (typeof image.uri !== "string" || image.uri.startsWith("data:")) {
@@ -1424,21 +1952,16 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
                     // keep it as is
                 }
                 uri = uri.replace(/\\/g, "/");
-                // a livery's folders override everything (the sim only uses the file name), then
-                // the URI itself (unless absolute, e.g. an exporter's C:\... path), then by name
+                // a livery's or variation's folders override everything (the sim only uses the file
+                // name), then the URI itself (unless absolute, e.g. an exporter's C:\... path),
+                // then by name; the last two the other way round with foldersFirst
                 const name = baseName(uri);
-                let found = undefined;
-                if (livery !== undefined) {
-                    liveryFolders ??= await searchFoldersOf(item, gltfPath, true);
-                    found = findByName(liveryFolders, name);
-                }
-                if (found === undefined && !/^[a-z]+:/i.test(uri)) {
-                    found = files.resolve(joinPath(folderOf(gltfPath), uri));
-                }
-                if (found === undefined) {
-                    folders ??= await searchFoldersOf(item, gltfPath);
-                    found = findByName(folders, name);
-                }
+                const byUri = () =>
+                    /^[a-z]+:/i.test(uri) ? undefined : files.resolve(joinPath(folderOf(gltfPath), uri));
+                const byName = async () => findByName((folders ??= await searchFoldersOf(item, gltfPath)), name);
+                const found =
+                    findByName(overriding, name) ??
+                    (foldersFirst ? ((await byName()) ?? byUri()) : (byUri() ?? (await byName())));
                 return found === undefined
                     ? undefined
                     : { key: found.toLowerCase(), sourcePath: files.url(found), uri: encodeURIComponent(baseName(found)) };
@@ -1489,13 +2012,19 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
             item.problems.push(`${baseName(gltfPath)}: ${error.message}`);
             return;
         }
-        const missing = (json.buffers ?? []).filter(
-            (buffer) => buffer.uri !== undefined && !buffer.uri.startsWith("data:") &&
-                !files.has(joinPath(folderOf(gltfPath), decodeURIComponent(buffer.uri)))
+        const ownFiles = (json.buffers ?? []).filter(
+            (buffer) => buffer.uri !== undefined && !buffer.uri.startsWith("data:")
         );
+        const pathOfBuffer = (buffer) => joinPath(folderOf(gltfPath), decodeURIComponent(buffer.uri));
+        const missing = ownFiles.filter((buffer) => !files.has(pathOfBuffer(buffer)));
         if (missing.length > 0) {
             item.problems.push(`${baseName(gltfPath)}: buffer ${missing[0].uri} not found`);
             return;
+        }
+        for (const buffer of ownFiles) {
+            if (files.isCompressed(pathOfBuffer(buffer))) {
+                buffer.uri += ".fsc"; // uncompressed by the renderer
+            }
         }
         const first = merged.nodes.length;
         const resolvedImages = await resolveImages(json, item, gltfPath);
@@ -1550,6 +2079,8 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
             }
             if (item.offset.some((value) => value !== 0)) {
                 wrapper.translation = item.offset;
+            } else if (item.placement !== undefined) {
+                wrapper.translation = item.placement; // see addUnmentionedModels
             }
             if (item.pbh.some((value) => value !== 0)) {
                 wrapper.rotation = pbhToQuaternion(item.pbh);
@@ -1598,7 +2129,8 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
     };
     for (const item of all) {
         if (item.kind === "merge" || (item.kind === "attachment" && item.node === undefined)) {
-            const host = item.kind === "merge" && item.parent?.kind === "attachment" ? item.parent.wrapperNode : undefined;
+            const isInParent = item.nodeInParent || (item.kind === "merge" && item.parent?.kind === "attachment");
+            const host = isInParent ? item.parent.wrapperNode : undefined;
             setParent(item.wrapperNode, host ?? modelRoot(item.model));
         }
     }
@@ -1633,6 +2165,14 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
         }
         nodes.forEach((node) => setParent(node, parent));
     }
+    // Whether models are missing that could have the node, e.g. a Fenix A320 without its common package
+    const lacksModels = (model) =>
+        files.archived.size === 0 &&
+        all.some(
+            (item) =>
+                item.model === model && !item.external && /\.(xml|gltf)$/i.test(item.path ?? "") && !files.has(item.path)
+        );
+    const incompleteModels = new Set([...new Set(all.map((item) => item.model))].filter(lacksModels));
     for (const item of all) {
         if (item.kind !== "attachment" || item.node === undefined) {
             continue;
@@ -1644,7 +2184,7 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
             if (
                 merged.nodes[index].name?.toLowerCase() === wanted &&
                 nodeOwner !== undefined &&
-                modelOf(nodeOwner) === item.model &&
+                (item.nodeInParent ? nodeOwner === item.parent : modelOf(nodeOwner) === item.model) &&
                 index !== item.wrapperNode &&
                 !isInside(index, item.wrapperNode)
             ) {
@@ -1653,9 +2193,14 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
         }
         if (target === undefined) {
             if (!item.external) {
-                item.problems.push(`attach node "${item.node}" not found in the ${item.model} model`);
+                // Without its node there is no place for it: hidden, but still in the list
+                item.hidden = !incompleteModels.has(item.model);
+                merged.nodes[item.wrapperNode].extensions.KHR_node_visibility.visible = !item.hidden;
+                item.problems.push(
+                    `${item.hidden ? "hidden: " : ""}attach node "${item.node}" not found in ${item.nodeInParent ? item.parent.name : `the ${item.model} model`}`
+                );
             }
-            target = modelRoot(item.model);
+            target = item.nodeInParent ? item.parent.wrapperNode : modelRoot(item.model);
         }
         setParent(item.wrapperNode, target);
     }
@@ -1711,6 +2256,26 @@ async function assemblePreset(preset, items, progress, livery = undefined) {
     return merged;
 }
 
+/** Why an assembled preset has no geometry at all, for the user. */
+function noModelsReason({ files, title }, items) {
+    const all = flattenTree(items).map(({ item }) => item);
+    if (items.length === 0) {
+        return `${title} has no model: its model.cfg is missing or names none.`;
+    }
+    const elsewhere = all.filter((item) => item.external && item.nodeInParent).length;
+    if (elsewhere > 0) {
+        return `${title} has no geometry in this package: ${elsewhere} of its attached models are in another package.`;
+    }
+    if (all.some((item) => item.gltfs.length > 0 && item.problems.length === 0)) {
+        return `The models of ${title} contain no geometry (e.g. only lights).`;
+    }
+    // e.g. an SDK project's PackageSources: configs only, the models are elsewhere
+    return files.list().some((path) => /\.gltf$/i.test(path))
+        ? "None of this preset's models were found (hover the ⚠ entries for details)."
+        : `${files.label} has the configuration but no models (.gltf / .xml). ` +
+              "Open the built package instead (Packages\\<package name>, the folder with layout.json).";
+}
+
 async function checkGltf(files, path) {
     if (!files.has(path)) {
         return `${baseName(path)} not found`;
@@ -1738,6 +2303,7 @@ export {
     findLiveries,
     findPresets,
     flattenTree,
+    noModelsReason,
     normalizePath,
     parseCfg,
     releaseVirtualFiles,

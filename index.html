@@ -167,7 +167,7 @@
                                 <!-- MSFS package: a SimObject assembled from a preset's attachments -->
                                 <div class="msfsPackage" v-if="loadMode === 'package'">
                                     <p class="packageInfo">
-                                        Loads all models of a preset and places them on their attach nodes (LOD 0).
+                                        Loads all models of a preset and places them on their attach nodes (LOD 0, or the next one the package has).
                                         Open a built package by URL (the folder with layout.json), pick a folder, or drop a package folder onto the view.
                                     </p>
                                     <div class="packageSourceRow">
@@ -182,22 +182,35 @@
                                         <span class="packageSourceName" v-if="packageSource" v-bind:title="packageSource">{{ packageSource }}</span>
                                     </div>
                                     <p class="packageError" v-if="packageError">{{ packageError }}</p>
-                                    <b-field label="Preset" v-if="packagePresets.length > 0">
+                                    <b-field label="Filter" v-if="packagePresets.length > packageFilterMinimum">
+                                        <input class="input is-small" type="search" placeholder="Object or name, e.g. 737 american"
+                                            aria-label="Filter objects and presets" v-model="packagePresetFilter">
+                                    </b-field>
+                                    <p class="packageStatus" v-if="packagePresets.length > 0 && packagePresetGroups.length === 0">Nothing matches the filter.</p>
+                                    <b-field label="Object" v-if="packagePresetGroups.length > (packagePresetFilter === '' ? 1 : 0)">
+                                        <b-select v-model="selectedPackageObject" expanded>
+                                            <option v-for="group in packagePresetGroups" v-bind:key="group.name" v-bind:value="group.name">
+                                                {{ group.name }} ({{ group.presets.length }})
+                                            </option>
+                                        </b-select>
+                                    </b-field>
+                                    <b-field v-bind:label="listedPackagePresets[0].modular ? 'Preset' : 'Variation'" v-if="listedPackagePresets.length > 0">
                                         <div class="packagePresetRow">
                                             <b-select v-model="selectedPackagePreset" expanded>
-                                                <optgroup v-for="group in packagePresetGroups" v-bind:key="group.name" v-bind:label="group.name">
-                                                    <option v-for="preset in group.presets" v-bind:key="preset.id" v-bind:value="preset.id">
-                                                        {{ preset.title }}
-                                                    </option>
-                                                </optgroup>
+                                                <option v-for="preset in listedPackagePresets" v-bind:key="preset.id" v-bind:value="preset.id">
+                                                    {{ preset.title }}
+                                                </option>
                                             </b-select>
+                                            <p class="packageStatus" v-if="hiddenPackagePresetCount > 0">
+                                                {{ hiddenPackagePresetCount }} more not listed, use the filter.
+                                            </p>
                                             <button class="button is-small is-rounded is-outlined" v-bind:disabled="selectedPackagePreset === ''"
                                                 v-on:click="packageLoadPreset.next(selectedPackagePreset)">
                                                 {{ selectedPackagePreset !== '' && selectedPackagePreset === loadedPackagePreset ? 'Reload' : 'Load' }}
                                             </button>
                                         </div>
                                     </b-field>
-                                    <b-field label="Livery" v-if="loadedPackagePreset !== ''">
+                                    <b-field label="Livery" v-if="loadedPackagePresetIsModular">
                                         <div class="packagePresetRow">
                                             <b-select v-if="packageLiveries.length > 0" v-bind:model-value="selectedPackageLivery" expanded
                                                 title="Liveries whose required tags this preset has (livery.cfg [Selection]). Reloads the preset."
@@ -217,6 +230,11 @@
                                                 v-on:click="packageAddLiveries.next()">Add liveries…</button>
                                         </div>
                                     </b-field>
+                                    <label class="checkbox" v-if="loadedPackagePreset !== ''"
+                                        title="Try this if parts show the textures of another variant, e.g. the 747-8 freighter those of the passenger version. Searches the texture folders the package configures before following the paths in the model files. Reloads the model; off again for the next package.">
+                                        <input type="checkbox" v-bind:checked="packageTextureFoldersFirst"
+                                            v-on:change="packageTextureFoldersFirstChanged.next($event.target.checked)"> Wrong textures? Search the configured folders first
+                                    </label>
                                     <p class="packageStatus" v-if="packageLiveryNote">{{ packageLiveryNote }}</p>
                                     <p class="packageStatus" v-if="packageStatus">{{ packageStatus }}</p>
                                     <template v-if="packageRows.length > 0">
@@ -336,7 +354,10 @@
                                     <p class="textureFoldersInfo">
                                         Makes an MSFS 2024 SDK project with a new livery for this aircraft, ready to paint and build. It starts from the livery chosen on the Models tab.
                                     </p>
-                                    <button class="button is-small is-rounded is-outlined" v-bind:disabled="exporting"
+                                    <p class="textureFoldersInfo" v-if="!loadedPackagePresetIsModular">
+                                        Not available for this object: it isn't modular, so its liveries are variations in its aircraft.cfg or sim.cfg.
+                                    </p>
+                                    <button class="button is-small is-rounded is-outlined" v-bind:disabled="exporting || !loadedPackagePresetIsModular"
                                         v-on:click="liveryDialogOpened.next()">Create livery…</button>
                                 </div>
 

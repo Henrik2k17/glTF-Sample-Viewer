@@ -474,11 +474,7 @@ async function liveryProjectFiles(form, source) {
                 movedTextureCfg(text, folderOf(path), folderOf(`${folder}/${relative}`))
             );
         } else if (/^(model|panel)[^/]*\//i.test(relative)) {
-            const response = await fetch(files.url(path));
-            if (!response.ok) {
-                throw new Error(`${path}: ${response.status} ${response.statusText}`);
-            }
-            result.set(`${root}/${relative}`, await response.blob());
+            result.set(`${root}/${relative}`, await (await files.read(path)).blob());
         }
     }
     return result;

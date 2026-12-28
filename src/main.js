@@ -33,6 +33,7 @@ import {
     findLiveries,
     findPresets,
     flattenTree,
+    noModelsReason,
     releaseVirtualFiles,
     scanDirectory
 } from "./logic/msfs_package.js";
@@ -732,11 +733,13 @@ export default async () => {
         app.packageStatus = "Opening package…";
         app.packageSource = sourceLabel;
         app.packagePresets = [];
+        app.packagePresetFilter = "";
         app.selectedPackagePreset = "";
         app.loadedPackagePreset = "";
         app.packageLiveries = [];
         app.packageLiveryNote = "";
         app.selectedPackageLivery = "";
+        app.packageTextureFoldersFirst = false;
         app.liveryDialogOpen = false;
         try {
             const packages = await load();
@@ -750,7 +753,10 @@ export default async () => {
             }
             msfsPackage.packages = packages;
             msfsPackage.presets = presets;
-            app.packagePresets = presets.map(({ id, title, group }) => ({ id, title, group }));
+            // frozen: Vue doesn't have to track thousands of them
+            app.packagePresets = Object.freeze(
+                presets.map(({ id, title, group, folder }) => ({ id, title, group, modular: folder !== undefined }))
+            );
             app.packageStatus = "";
             if (presets.length === 0) {
                 const fileCount = packages.reduce((sum, files) => sum + files.paths.size, 0);
@@ -765,11 +771,17 @@ export default async () => {
                         "Drop the folder onto the view instead, or open the package by URL.";
                     return;
                 }
+                if (packages.some((files) => files.list().some((path) => /\.fsarchive$/i.test(path)))) {
+                    app.packageError =
+                        `${sourceLabel} has no readable configuration (.cfg). Open the package's root folder, ` +
+                        "the one with minimal.fsarchive and layout.json.";
+                    return;
+                }
                 app.packageError =
                     `No presets found in ${sourceLabel} (${msfsPackage.scannedCount ?? fileCount} files read, ` +
                     `${packages.length} package${packages.length === 1 ? "" : "s"} recognized). ` +
-                    "Open a package (the folder with SimObjects), a SimObject folder or a project folder; " +
-                    "presets are SimObjects/<category>/<name>/presets/<author>/<preset>/config/attached_objects.cfg.";
+                    "Open a package (the folder with SimObjects), a SimObject folder or a project folder. " +
+                    "A SimObject has presets/<author>/<preset>/config/ or an aircraft.cfg or sim.cfg.";
                 return;
             }
             const wanted = autoLoad ? (new URLSearchParams(window.location.search).get("preset") ?? "").toLowerCase() : "";
@@ -827,7 +839,8 @@ export default async () => {
                 (done, total) => {
                     app.packageStatus = `Reading models ${done} / ${total}…`;
                 },
-                livery
+                livery,
+                app.packageTextureFoldersFirst
             );
             if (generation !== msfsPackage.loading) {
                 return;
@@ -835,12 +848,7 @@ export default async () => {
             msfsPackage.items = items;
             msfsPackage.byId = new Map(flattenTree(items).map(({ item }) => [item.id, item]));
             if (json.meshes === undefined) {
-                // e.g. an SDK project's PackageSources: configs only, the models are elsewhere
-                const hasModels = preset.files.list().some((path) => /\.gltf$/i.test(path));
-                app.packageError = hasModels
-                    ? "None of this preset's models were found (hover the ⚠ entries for details)."
-                    : `${preset.files.label} has the configuration but no models (.gltf / .xml). ` +
-                      "Open the built package instead (Packages\\<package name>, the folder with layout.json).";
+                app.packageError = noModelsReason(preset, items);
             }
             if (msfsPackage.objectUrl !== undefined) {
                 URL.revokeObjectURL(msfsPackage.objectUrl);
@@ -892,9 +900,9 @@ export default async () => {
                 depth,
                 name: item.name,
                 kind: item.external ? "external" : item.kind,
-                kindLabel: item.external ? "sim" : kindLabels[item.kind],
-                visible: true,
-                shown: true,
+                kindLabel: item.external ? (item.nodeInParent ? "other" : "sim") : kindLabels[item.kind],
+                visible: !item.hidden,
+                shown: isNodeShown(item.wrapperNode),
                 problems: item.problems,
                 hasChildren: item.children.length > 0,
                 title: lines.filter((line) => line).join("\n")
@@ -905,6 +913,16 @@ export default async () => {
         if (problems > 0) {
             app.packageStatus = `${problems} entries have problems (⚠, hover for details).`;
         }
+    }
+
+    /** Whether neither the node nor any above it is hidden (attachments sit on nodes of other entries). */
+    function isNodeShown(nodeIndex) {
+        for (let node = nodeIndex; node !== undefined; node = msfsPackage.parents.get(node)) {
+            if (state.gltf.nodes[node]?.extensions?.KHR_node_visibility?.visible === false) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // Hiding an entry hides everything configured below it too.
@@ -926,21 +944,12 @@ export default async () => {
                 extension.visible = visibleIds.has(id);
             }
         }
-        // shown: not hidden by any node above it (attachments sit on nodes of other entries)
-        const isShown = (nodeIndex) => {
-            for (let node = nodeIndex; node !== undefined; node = msfsPackage.parents.get(node)) {
-                if (state.gltf.nodes[node]?.extensions?.KHR_node_visibility?.visible === false) {
-                    return false;
-                }
-            }
-            return true;
-        };
         app.packageRows = app.packageRows.map((row) => {
             const entry = msfsPackage.byId.get(row.id);
             return {
                 ...row,
                 visible: visibleIds.has(row.id),
-                shown: isShown(entry.wrapperNode)
+                shown: isNodeShown(entry.wrapperNode)
             };
         });
         refreshShownParts();
@@ -2016,6 +2025,10 @@ export default async () => {
         if (app.loadedPackagePreset !== "") {
             loadPreset(app.loadedPackagePreset);
         }
+    });
+    app.packageTextureFoldersFirstChanged.subscribe((foldersFirst) => {
+        app.packageTextureFoldersFirst = foldersFirst;
+        loadPreset(app.loadedPackagePreset);
     });
     // Liveries of other packages. The classic folder dialog, because showDirectoryPicker hides
     // .cfg files.

@@ -14,6 +14,7 @@ const AnimationsTab = 3;
 const InspectorTab = 7;
 const MaterialsTab = 8;
 const BehaviorTab = 9;
+const MaxListedPresets = 500; // in the dropdown of the Models tab
 
 const appCreated = createApp({
     data() {
@@ -299,13 +300,16 @@ const appCreated = createApp({
             packageOpenFolder: new Subject(),
             packageLoadPreset: new Subject(),
             packageLiveryChanged: new Subject(),
+            packageTextureFoldersFirstChanged: new Subject(),
             packageAddLiveries: new Subject(), // opens a folder dialog
             packageAttachmentToggled: new Subject(),
             packageAttachmentSelected: new Subject(),
             packageSource: "",
             packageStatus: "",
             packageError: "",
-            packagePresets: [],
+            packagePresets: [], // { id, title, group: the SimObject, modular }
+            packagePresetFilter: "",
+            packageFilterMinimum: 20, // no filter for fewer presets
             selectedPackagePreset: "",
             loadedPackagePreset: "", // preset of the shown model
             // liveries available for the loaded preset ({ id, title, added: from another package });
@@ -313,6 +317,8 @@ const appCreated = createApp({
             packageLiveries: [],
             packageLiveryNote: "", // result of adding liveries
             selectedPackageLivery: "",
+            // look for textures in the configured folders before the paths in the glTFs
+            packageTextureFoldersFirst: false,
             // rows: { id, depth, name, kind, visible, problems, title, hasChildren }
             packageRows: [],
             packageCollapsed: {},
@@ -336,6 +342,13 @@ const appCreated = createApp({
     watch: {
         selectedAnimations: function (newValue) {
             this.selectedAnimationsChanged.next(newValue);
+        },
+        // keep a preset selected that the filter lists
+        packagePresetFilter() {
+            const groups = this.packagePresetGroups;
+            if (!groups.some(({ presets }) => presets.some(({ id }) => id === this.selectedPackagePreset))) {
+                this.selectedPackagePreset = groups[0]?.presets[0].id ?? "";
+            }
         },
     },
     beforeMount: function () {
@@ -411,17 +424,47 @@ const appCreated = createApp({
         viewConfigExists() {
             return this.viewConfigs.some(({ name }) => name === this.viewConfigName.trim());
         },
+        // The SimObjects with their presets that match all words of the filter
         packagePresetGroups() {
-            const groups = [];
+            const words = this.packagePresetFilter.toLowerCase().split(/\s+/).filter((word) => word !== "");
+            const groups = new Map();
             for (const preset of this.packagePresets) {
-                let group = groups.find((entry) => entry.name === preset.group);
-                if (group === undefined) {
-                    group = { name: preset.group, presets: [] };
-                    groups.push(group);
+                const text = `${preset.group} ${preset.title}`.toLowerCase();
+                if (!words.every((word) => text.includes(word))) {
+                    continue;
                 }
-                group.presets.push(preset);
+                if (!groups.has(preset.group)) {
+                    groups.set(preset.group, { name: preset.group, presets: [] });
+                }
+                groups.get(preset.group).presets.push(preset);
             }
-            return groups;
+            return [...groups.values()];
+        },
+        // The SimObject of the selected preset; choosing another one selects its first preset
+        selectedPackageObject: {
+            get() {
+                return this.packagePresets.find(({ id }) => id === this.selectedPackagePreset)?.group ?? "";
+            },
+            set(name) {
+                this.selectedPackagePreset = this.packagePresetGroups.find((group) => group.name === name)?.presets[0].id ?? "";
+            }
+        },
+        selectedPackageGroupPresets() {
+            return this.packagePresetGroups.find(({ name }) => name === this.selectedPackageObject)?.presets ?? [];
+        },
+        // A SimObject can have thousands of variations, too many for a dropdown. The selected one
+        // is always listed.
+        listedPackagePresets() {
+            const presets = this.selectedPackageGroupPresets;
+            const listed = presets.slice(0, MaxListedPresets);
+            const selected = presets.find(({ id }) => id === this.selectedPackagePreset);
+            return selected === undefined || listed.includes(selected) ? listed : [selected, ...listed];
+        },
+        hiddenPackagePresetCount() {
+            return this.selectedPackageGroupPresets.length - this.listedPackagePresets.length;
+        },
+        loadedPackagePresetIsModular() {
+            return this.packagePresets.find(({ id }) => id === this.loadedPackagePreset)?.modular === true;
         },
         // rows whose ancestors are all expanded
         visiblePackageRows() {
