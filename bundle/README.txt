@@ -53,6 +53,9 @@ GOOD TO KNOW
 - To get a package's own textures as .png with their MSFS settings (.png.xml), use "Export MSFS
   textures" on the viewer's Liveries tab. The menu item of the same name in Painter exports what you
   painted.
+- The Configs tab saves the current view under a name: camera, display settings, hidden parts and
+  materials, moved animations and behavior variables. It is stored in your browser, per aircraft or
+  model, and also works after you switch to another livery.
 - Define UDIMs before the export. Painter can't add them to an existing project.
 - Hide parts of a large aircraft before the export: Adobe recommends at most 10 million triangles.
 - If the viewer is slow, turn on hardware acceleration in the browser's system settings.

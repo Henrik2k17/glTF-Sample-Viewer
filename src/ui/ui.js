@@ -92,6 +92,13 @@ const appCreated = createApp({
             liveryChoices: undefined, // what the dialog offers for the loaded aircraft
             liveryCheck: undefined, // { errors, warnings, packageName: the suggested one }
             liveryStatus: "",
+            // Configs tab (logic/view_configs.js), each with the configuration's name
+            viewConfigSaved: new Subject(),
+            viewConfigApplied: new Subject(),
+            viewConfigDeleted: new Subject(),
+            viewConfigs: [], // of the shown model: { name, saved, content }
+            viewConfigModel: "", // name of the shown model, "" without one
+            viewConfigName: "", // the name typed in
             textureFolderAdd: new Subject(),
             textureFolderRemove: new Subject(),
             textureFolderMove: new Subject(),
@@ -396,6 +403,9 @@ const appCreated = createApp({
         });
     },
     computed: {
+        viewConfigExists() {
+            return this.viewConfigs.some(({ name }) => name === this.viewConfigName.trim());
+        },
         packagePresetGroups() {
             const groups = [];
             for (const preset of this.packagePresets) {
@@ -864,6 +874,20 @@ const appCreated = createApp({
             } else if (item.material !== undefined) {
                 this.showMaterial(item.material);
             }
+        },
+        saveViewConfig() {
+            const name = this.viewConfigName.trim();
+            if (name !== "") {
+                this.viewConfigSaved.next(name);
+            }
+        },
+        deleteViewConfig(name) {
+            this.$buefy.dialog.confirm({
+                message: "Delete this configuration? It can't be restored.",
+                confirmText: "Delete",
+                type: "is-danger",
+                onConfirm: () => this.viewConfigDeleted.next(name)
+            });
         },
         // Switches to a sidebar tab by clicking its header, as the user would.
         showTab(id) {

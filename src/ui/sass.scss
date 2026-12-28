@@ -1502,6 +1502,36 @@ $checker: repeating-conic-gradient(#555 0% 25%, #3a3a3a 0% 50%) 50% / 12px 12px;
 }
 .liveryWarnings { margin-bottom: 0.5em; }
 
+/* Configs tab */
+.viewConfigForm {
+    display: flex;
+    gap: 0.5em;
+    margin-bottom: 1.25em;
+    .input { flex: 1; min-width: 0; }
+}
+.viewConfigLabel { overflow-wrap: anywhere; }
+.viewConfigRow {
+    display: flex;
+    align-items: center;
+    gap: 0.4em;
+    padding: 0.5em 0;
+    border-top: 1px solid #3a3a3a;
+}
+.viewConfigText {
+    // wraps instead of widening the panel
+    contain: inline-size;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-wrap: anywhere;
+}
+.viewConfigName { font-size: 14px; }
+.viewConfigContent {
+    font-size: 12px;
+    opacity: 0.7;
+}
+
 /* Validator tab: issue breakdown */
 .validationSummary {
     margin: 0.75em 0 1em 0;

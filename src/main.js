@@ -45,6 +45,7 @@ import {
     selectedImages,
     suggestPackageName
 } from "./logic/livery_project.js";
+import { describeConfig, itemKeys, objectKeys, readConfigs, uniqueKeys, writeConfigs } from "./logic/view_configs.js";
 import { ZipWriter } from "./logic/zip_writer.js";
 import { app } from "./ui/ui.js";
 import { EMPTY, Observable, from, merge, of } from "rxjs";
@@ -244,6 +245,7 @@ export default async () => {
         app.msfsAnimationMode = false;
         app.msfsAnimations = [];
         selectMsfsAnimations([]);
+        refreshViewConfigs();
         refreshValidationSummary();
         resourceLoader.unloadGltf(shown);
         redraw = true;
@@ -333,6 +335,7 @@ export default async () => {
                         refreshValidationSummary();
                         setupPackageTree(model);
                         setupBehaviors(model);
+                        refreshViewConfigs();
 
                         uiModel.exitLoadingState();
 
@@ -351,6 +354,7 @@ export default async () => {
                         refreshValidationSummary();
                         setupPackageTree(undefined);
                         setupBehaviors(undefined);
+                        refreshViewConfigs();
                         if (model.package) {
                             app.packageError = `Loading the assembled model failed: ${error}`;
                         }
@@ -907,10 +911,16 @@ export default async () => {
             return;
         }
         const ids = new Set(flattenTree([item]).map(({ item: entry }) => entry.id));
-        for (const entry of flattenTree([item]).map((row) => row.item)) {
-            const extension = state.gltf.nodes[entry.wrapperNode]?.extensions?.KHR_node_visibility;
+        setPackageRowsVisible((row) => (ids.has(row.id) ? visible : row.visible));
+    });
+
+    /** @param {(row) => boolean} isVisible for each row of the package tree */
+    function setPackageRowsVisible(isVisible) {
+        const visibleIds = new Set(app.packageRows.filter(isVisible).map((row) => row.id));
+        for (const { id } of app.packageRows) {
+            const extension = state.gltf.nodes[msfsPackage.byId.get(id).wrapperNode]?.extensions?.KHR_node_visibility;
             if (extension !== undefined) {
-                extension.visible = visible;
+                extension.visible = visibleIds.has(id);
             }
         }
         // shown: not hidden by any node above it (attachments sit on nodes of other entries)
@@ -926,14 +936,14 @@ export default async () => {
             const entry = msfsPackage.byId.get(row.id);
             return {
                 ...row,
-                visible: ids.has(row.id) ? visible : row.visible,
+                visible: visibleIds.has(row.id),
                 shown: isShown(entry.wrapperNode)
             };
         });
         refreshShownParts();
         applyBehaviorVisibility(); // "hidden by a node above" states
         redraw = true;
-    });
+    }
     app.packageAttachmentSelected.subscribe((id) => {
         const item = msfsPackage.byId.get(id);
         if (item?.wrapperNode !== undefined && state.gltf?.nodes[item.wrapperNode] !== undefined) {
@@ -957,6 +967,7 @@ export default async () => {
         nextUpdate: new Map(),
         store: new VariableStore(),
         generation: 0,
+        ready: Promise.resolve(), // settles when the shown model's behaviors are set up
         // animation entry id -> keyframe currently shown
         frames: new Map(),
         lastTick: undefined,
@@ -996,7 +1007,12 @@ export default async () => {
     app.behaviorDefsAccess.subscribe(() => behaviorDefs.requestAccess().then(reexpandBehaviors));
     app.behaviorDefsClear.subscribe(() => behaviorDefs.clear().then(reexpandBehaviors));
 
-    async function setupBehaviors(model) {
+    function setupBehaviors(model) {
+        behavior.ready = expandBehaviors(model);
+        return behavior.ready;
+    }
+
+    async function expandBehaviors(model) {
         const generation = ++behavior.generation;
         behavior.model = model;
         releaseBehaviorAnimations();
@@ -1631,23 +1647,41 @@ export default async () => {
         }
     });
     app.behaviorVariablesReset.subscribe(() => {
-        behavior.store.values.clear();
-        const data = behavior.data;
-        if (data !== undefined) {
-            for (const entry of [...data.visibility, ...data.animations, ...data.emissive, ...data.interactions, ...data.inputEvents.values()]) {
-                entry.componentState?.clear();
-            }
-            for (const entry of data.updates) {
-                entry.componentState?.clear();
-            }
-            behavior.nextUpdate = new Map();
-            runBehaviorUpdates(data.updates.filter((entry) => entry.once), false);
-        }
+        resetBehaviorState();
         refreshBehaviorVariables();
         applyBehaviorVisibility();
         applyBehaviorAnimations(false);
         applyBehaviorEmissive();
     });
+
+    /** Component variables (O:): [name of the component, its Map] */
+    function behaviorComponentStates() {
+        const data = behavior.data;
+        const names = new Map();
+        for (const entry of [
+            ...data.visibility,
+            ...data.animations,
+            ...data.emissive,
+            ...data.interactions,
+            ...data.inputEvents.values(),
+            ...data.updates
+        ]) {
+            names.set(entry.componentState, `${entry.itemName}|${entry.componentId}`);
+        }
+        const keys = uniqueKeys([...names.values()]);
+        return [...names.keys()].map((componentState, index) => [keys[index], componentState]);
+    }
+
+    /** All variables as right after loading. */
+    function resetBehaviorState() {
+        behavior.store.values.clear();
+        const data = behavior.data;
+        if (data !== undefined) {
+            behaviorComponentStates().forEach(([, componentState]) => componentState.clear());
+            behavior.nextUpdate = new Map();
+            runBehaviorUpdates(data.updates.filter((entry) => entry.once), false);
+        }
+    }
     // ---- interactions
     // While the Behavior tab is open (and "Click parts in the view" is on), a click on a part
     // with a mouse rect runs its callback code: press events, then release events a moment
@@ -2537,7 +2571,7 @@ export default async () => {
         return mainFile?.name ?? "model.gltf";
     }
     function shownModelName() {
-        const preset = app.packagePresets.find((p) => p.id === app.loadedPackagePreset);
+        const preset = loadedModelSource?.package && app.packagePresets.find((p) => p.id === app.loadedPackagePreset);
         return preset?.title ?? modelFileName().replace(/\.(gltf|glb)$/i, "");
     }
     /**
@@ -3156,6 +3190,215 @@ export default async () => {
         }
         return advanced;
     };
+
+    // Configurations (Configs tab, logic/view_configs.js): save what is set up now and bring it
+    // back later, also with another livery. Not included: material edits (saved on the Materials
+    // tab) and settings the browser remembers anyway (emissive, texture size, highlight).
+    const configSettings = {
+        ibl: app.iblChanged,
+        iblIntensity: app.iblIntensityChanged,
+        punctualLights: app.punctualLightsChanged,
+        exposureSetting: app.exposureChanged,
+        toneMap: app.tonemapChanged,
+        renderEnv: app.renderEnvChanged,
+        blurEnv: app.blurEnvChanged,
+        clearColor: app.colorChanged,
+        selectedEnvironmentRotation: app.environmentRotationChanged,
+        selectedEnvironment: app.selectedEnvironmentChanged,
+        debugChannel: app.debugchannelChanged,
+        showMsfsInvisibleMaterials: app.showMsfsInvisibleMaterialsChanged,
+        msfsNightLighting: app.msfsNightLightingChanged,
+        msfsF0Fade: app.msfsF0FadeChanged,
+        showMsfsColliders: app.showMsfsCollidersChanged,
+        showMsfsLights: app.showMsfsLightsChanged
+    };
+    const configBehaviorSwitches = ["behaviorApply", "behaviorAnimate", "behaviorEmissiveApply", "behaviorRunUpdates"];
+
+    /** Names of what the shown model consists of, see logic/view_configs.js */
+    function configKeys() {
+        const items = loadedModelSource?.package ? itemKeys([...msfsPackage.byId.values()]) : new Map();
+        return {
+            items,
+            materials: objectKeys(state.gltf.materials, items),
+            animations: objectKeys(state.gltf.animations, items)
+        };
+    }
+
+    function readViewConfig() {
+        const keys = configKeys();
+        const camera = state.userCamera;
+        const config = {
+            settings: Object.fromEntries(Object.keys(configSettings).map((name) => [name, app[name]])),
+            camera: {
+                yaw: camera.rotAroundY,
+                pitch: camera.rotAroundX,
+                distance: camera.distance,
+                target: [...camera.getTarget()]
+            },
+            hiddenParts: app.packageRows.filter((row) => !row.visible).map((row) => keys.items.get(row.id)),
+            hiddenMaterials: app.materialsHidden.map((index) => keys.materials[index]),
+            isolatedMaterial: app.materialIsolate ? keys.materials[app.materialsSelected] : undefined
+        };
+        if (app.msfsAnimationMode) {
+            const moved = app.msfsAnimations.filter((entry) => entry.manual);
+            config.frames = Object.fromEntries(moved.map((entry) => [keys.animations[entry.index], entry.frame]));
+        } else {
+            config.playback = {
+                animations: app.selectedAnimations.map((index) => keys.animations[index]),
+                playing: app.animationState,
+                time: state.animationTimer.elapsedSec()
+            };
+        }
+        if (behavior.data !== undefined) {
+            config.behavior = {
+                switches: Object.fromEntries(configBehaviorSwitches.map((name) => [name, app[name]])),
+                time: behavior.store.time, // some codes keep the time they last ran in a variable
+                variables: [...behavior.store.values],
+                components: behaviorComponentStates()
+                    .filter(([, componentState]) => componentState.size > 0)
+                    .map(([key, componentState]) => [key, [...componentState]]),
+                touched: app.behaviorTouched
+            };
+        }
+        return config;
+    }
+
+    /** Returns how many saved parts, materials and animations the shown model doesn't have. */
+    function applyViewConfig(config) {
+        const keys = configKeys();
+        let missing = 0;
+        const indicesOf = (names, saved) => {
+            const indices = saved.map((name) => names.indexOf(name)).filter((index) => index !== -1);
+            missing += saved.length - indices.length;
+            return indices;
+        };
+
+        for (const [name, changed] of Object.entries(configSettings)) {
+            const value = config.settings[name];
+            const unknown = value === undefined || (name === "selectedEnvironment" && app.environments[value] === undefined);
+            if (!unknown && app[name] !== value) {
+                app[name] = value;
+                changed.next(value);
+            }
+        }
+
+        const itemIds = [...keys.items.keys()];
+        const hiddenIds = new Set(indicesOf([...keys.items.values()], config.hiddenParts).map((index) => itemIds[index]));
+        setPackageRowsVisible((row) => !hiddenIds.has(row.id));
+        setHiddenMaterials(indicesOf(keys.materials, config.hiddenMaterials));
+        const isolated = config.isolatedMaterial === undefined ? [] : indicesOf(keys.materials, [config.isolatedMaterial]);
+        app.materialIsolate = isolated.length > 0;
+        if (app.materialIsolate) {
+            selectMaterial(isolated[0]);
+        } else {
+            applyMaterialView();
+        }
+
+        app.msfsAnimationReset.next(undefined);
+        if (config.behavior !== undefined && behavior.data !== undefined) {
+            Object.assign(app, config.behavior.switches);
+            resetBehaviorState();
+            behavior.store.time = config.behavior.time;
+            config.behavior.variables.forEach(([key, value]) => behavior.store.values.set(key, value));
+            const components = new Map(behaviorComponentStates());
+            for (const [name, values] of config.behavior.components) {
+                values.forEach(([key, value]) => components.get(name)?.set(key, value));
+            }
+            app.behaviorTouched = config.behavior.touched;
+            if (!app.behaviorAnimate) {
+                releaseBehaviorAnimations();
+            }
+            refreshBehaviorVariables();
+            applyBehaviorVisibility();
+            applyBehaviorAnimations(true);
+            applyBehaviorEmissive();
+        }
+        if (config.frames !== undefined && app.msfsAnimationMode) {
+            // after the behaviors: animations moved in the Animations tab have priority
+            const frames = Object.entries(config.frames);
+            for (const [name, frame] of frames) {
+                indicesOf(keys.animations, [name]).forEach((index) => setMsfsFrame(findMsfsAnimation(index), frame));
+            }
+        }
+        if (config.playback !== undefined && !app.msfsAnimationMode) {
+            const { animations, playing, time } = config.playback;
+            app.selectedAnimations = indicesOf(keys.animations, animations);
+            app.animationState = playing;
+            state.animationTimer.pausedTime = time * 1000;
+            state.animationTimer.paused = true;
+            if (playing) {
+                state.animationTimer.unpause();
+            }
+        }
+
+        const { yaw, pitch, distance, target } = config.camera;
+        const camera = state.userCamera;
+        camera.rotAroundY = yaw;
+        camera.rotAroundX = pitch;
+        camera.setRotation(yaw, pitch);
+        camera.setDistanceFromTarget(distance, target);
+        camera.fitCameraPlanesToExtents(camera.sceneExtents.min, camera.sceneExtents.max);
+        redraw = true;
+        return missing;
+    }
+
+    let viewConfigs = []; // [{ name, savedAt, config }] of the shown model
+
+    function refreshViewConfigs() {
+        const loaded = state.gltf !== undefined && state.gltf !== emptyGltf;
+        viewConfigs = loaded ? readConfigs(shownModelName()) : [];
+        app.viewConfigModel = loaded ? shownModelName() : "";
+        app.viewConfigs = viewConfigs.map(({ name, savedAt, config }) => ({
+            name,
+            saved: new Date(savedAt).toLocaleString(),
+            content: describeConfig(config)
+        }));
+    }
+
+    function storeViewConfigs(configs) {
+        try {
+            writeConfigs(shownModelName(), configs);
+        } catch (error) {
+            console.error(`The browser could not store the configuration: ${error.message}`);
+            return false;
+        }
+        refreshViewConfigs();
+        return true;
+    }
+
+    /** Runs once the shown model's behaviors are set up, unless another model was loaded meanwhile. */
+    async function whenModelReady(run) {
+        const gltf = state.gltf;
+        await behavior.ready;
+        if (state.gltf === gltf && gltf !== emptyGltf) {
+            run();
+        }
+    }
+
+    // Saving under the name of an existing configuration replaces it.
+    app.viewConfigSaved.subscribe((name) =>
+        whenModelReady(() => {
+            const others = readConfigs(shownModelName()).filter((entry) => entry.name !== name);
+            const configs = [...others, { name, savedAt: Date.now(), config: readViewConfig() }];
+            configs.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+            if (storeViewConfigs(configs)) {
+                app.viewConfigName = "";
+                app.info(`Saved "${name}"`);
+            }
+        })
+    );
+    app.viewConfigApplied.subscribe((name) =>
+        whenModelReady(() => {
+            const entry = viewConfigs.find((other) => other.name === name);
+            const missing = entry === undefined ? 0 : applyViewConfig(entry.config);
+            if (missing > 0) {
+                app.warn(`"${name}": ${missing} saved parts, materials or animations aren't in this model.`, 6000);
+            }
+        })
+    );
+    app.viewConfigDeleted.subscribe((name) =>
+        storeViewConfigs(readConfigs(shownModelName()).filter((entry) => entry.name !== name))
+    );
 
     // Performance overlay (Advanced Controls, or ?perf=1 in the URL)
     const perfOverlay = new PerfOverlay(document.getElementById("canvasUI"), softwareRendering);

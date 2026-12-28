@@ -371,6 +371,53 @@
                             </div>
                         </b-tab-item>
 
+                        <!-- Configs: the current camera, display settings, hidden parts and animations under a name -->
+                        <b-tab-item label="Configs" icon="video" class="tabItemScrollable tab-item" :order="0.7">
+                            <template #header>
+                                <div id="tabHeader11" @click="collapseActiveTab($event, 11)"
+                                    v-bind:style="[tabContentHidden === false && activeTab === 11 ? {'height': '100%'} : {}]">
+                                    <img v-bind:src="[tabContentHidden === false && activeTab === 11 ? 'assets/ui/Configs 50X50.svg' : 'assets/ui/Configs 30X30.svg']"
+                                        v-bind:width="[tabContentHidden === false && activeTab === 11 ? '50px' : '30px']"
+                                        v-bind:style="[tabContentHidden === false && activeTab === 11 ? {'height': '100%'} : {}]">
+                                    <span
+                                        v-show='isMobile === false && (tabContentHidden === true || activeTab !== 11)'>
+                                        Configs
+                                    </span>
+                                </div>
+                            </template>
+
+                            <div class="tabContent">
+                                <img src="assets/ui/Navigation_right_20px.svg" class="tabNavigationIcon" width="30px"
+                                    @click="collapseActiveTab($event, 11)">
+                                <h2 class="title is-spaced">Configurations</h2>
+                                <p class="packageInfo" v-if="viewConfigModel === ''">Load a model to save a configuration for it.</p>
+                                <template v-else>
+                                    <p class="packageInfo">
+                                        Saves the camera, display settings, hidden parts and materials, moved animations and behavior variables in this browser.
+                                        Material edits and the livery aren't included.
+                                    </p>
+                                    <form class="viewConfigForm" v-on:submit.prevent="saveViewConfig()">
+                                        <input class="input is-small" type="text" maxlength="60" placeholder="Name, e.g. Gear down, doors open"
+                                            aria-label="Name of the configuration" v-model="viewConfigName">
+                                        <button class="button is-small is-rounded is-outlined" type="submit" v-bind:disabled="viewConfigName.trim() === ''"
+                                            v-bind:title="viewConfigExists ? 'Replaces the saved configuration with this name' : ''">{{ viewConfigExists ? 'Replace' : 'Save' }}</button>
+                                    </form>
+                                    <label class="label viewConfigLabel">Saved for {{ viewConfigModel }}</label>
+                                    <p class="packageInfo" v-if="viewConfigs.length === 0">Nothing saved yet.</p>
+                                    <div v-for="entry in viewConfigs" v-bind:key="entry.name" class="viewConfigRow">
+                                        <div class="viewConfigText">
+                                            <span class="viewConfigName">{{ entry.name }}</span>
+                                            <span class="viewConfigContent">{{ entry.content }}</span>
+                                            <span class="viewConfigContent">{{ entry.saved }}</span>
+                                        </div>
+                                        <button class="button is-small is-rounded is-outlined" v-on:click="viewConfigApplied.next(entry.name)">Apply</button>
+                                        <button class="button is-small textureFolderBtn" v-bind:aria-label="'Delete ' + entry.name" title="Delete"
+                                            v-on:click="deleteViewConfig(entry.name)">&#10005;</button>
+                                    </div>
+                                </template>
+                            </div>
+                        </b-tab-item>
+
                         <b-tab-item label="Display" icon="library-music" class="tabItemScrollable tab-item" :order="1">
                             <template #header>
                                 <div @click="collapseActiveTab($event, 1)"
