@@ -1471,6 +1471,27 @@ $checker: repeating-conic-gradient(#555 0% 25%, #3a3a3a 0% 50%) 50% / 12px 12px;
     font-size: 13px;
 }
 
+/* Create livery dialog (ui/livery_dialog.js), in the frame of the Substance Painter dialog */
+.liveryForm {
+    overflow-y: auto;
+    padding-right: 0.5em;
+}
+.liveryField {
+    flex: none;
+    display: grid;
+    grid-template-columns: 9em 1fr;
+    align-items: center;
+    gap: 0.5em;
+    margin-bottom: 0.35em;
+}
+.liveryTags {
+    flex: none;
+    margin: 0.5em 0;
+    label { display: inline-block; margin-right: 1em; }
+    .button.is-text { color: #f2f2f2; }
+}
+.liveryWarnings { margin-bottom: 0.5em; }
+
 /* Validator tab: issue breakdown */
 .validationSummary {
     margin: 0.75em 0 1em 0;

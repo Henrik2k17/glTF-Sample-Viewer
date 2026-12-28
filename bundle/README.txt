@@ -27,7 +27,7 @@ Documents\Adobe\Adobe Substance 3D Painter\python\plugins.
    folder with layout.json). Choose a preset, press Load, and choose a livery if there are any.
    For a single model, drop the folder with its .gltf, .bin and textures onto the view.
 3. Untick the parts you don't want to paint. Fewer parts make Painter faster.
-4. Under "Export for Substance Painter", choose "UDIMs and export...". Combine materials into UDIMs
+4. On the Liveries tab, under "Export for Substance Painter", choose "UDIMs and export...". Combine materials into UDIMs
    if you like, then export and save the .glb file.
 
 
@@ -40,14 +40,18 @@ Documents\Adobe\Adobe Substance 3D Painter\python\plugins.
 
 3. EXPORT THE TEXTURES
 
-Choose File > Export MSFS textures..., then a resolution for each texture set and a folder. You get
-PNG files with the original names in the layout MSFS uses: base color, COMP, normal and emissive.
+Choose File > Export MSFS textures..., tick the texture sets you want, choose a resolution for each
+and then a folder. You get PNG files with the original names in the layout MSFS uses: base color,
+COMP, normal and emissive.
 
 
 GOOD TO KNOW
 
+- "Create livery..." on the Liveries tab makes an MSFS 2024 SDK project for a new livery of the loaded
+  aircraft. Extract the .zip, replace the textures with the painted ones of the same name, and open
+  the project's .xml in the simulator's Project Editor to build it.
 - To get a package's own textures as .png with their MSFS settings (.png.xml), use "Export MSFS
-  textures" on the viewer's Models tab. The menu item of the same name in Painter exports what you
+  textures" on the viewer's Liveries tab. The menu item of the same name in Painter exports what you
   painted.
 - Define UDIMs before the export. Painter can't add them to an existing project.
 - Hide parts of a large aircraft before the export: Adobe recommends at most 10 million triangles.

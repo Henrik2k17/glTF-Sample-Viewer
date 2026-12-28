@@ -10,7 +10,8 @@ const CompiledTexture = /\.ktx2$/i;
  * The package textures an assembled preset uses.
  * @param {object} json the merged glTF (see assemblePreset)
  * @param {PackageFiles} files
- * @returns {Map<string, Set<string>>} path of the .ktx2 -> slots the materials use it for
+ * @returns {Map<string, {slots: Set<string>, items: Set<string>}>} path of the .ktx2 -> the slots
+ *   materials use it for, and the ids of the preset's entries these materials are from
  */
 function presetTextures(json, files) {
     const pathOfUrl = new Map(
@@ -20,7 +21,7 @@ function presetTextures(json, files) {
     const pathOfImage = (json.images ?? []).map((image) => pathOfUrl.get(image.extras?.sourcePath));
     for (const path of pathOfImage) {
         if (path !== undefined) {
-            textures.set(path, new Set());
+            textures.set(path, { slots: new Set(), items: new Set() });
         }
     }
     for (const material of json.materials ?? []) {
@@ -28,7 +29,9 @@ function presetTextures(json, files) {
             const texture = json.textures?.[index];
             const sources = [texture?.source, ...Object.values(texture?.extensions ?? {}).map((e) => e?.source)];
             for (const source of sources) {
-                textures.get(pathOfImage[source])?.add(slot);
+                const usage = textures.get(pathOfImage[source]);
+                usage?.slots.add(slot);
+                usage?.items.add(material.extras?.msfsPackageItem);
             }
         }
     }
@@ -92,28 +95,25 @@ async function writeFile(root, path, content) {
 }
 
 /**
- * Exports textures of a package into a new folder.
+ * Turns compiled textures back into source images with their settings.
  * @param {object} options
- * @param {FileSystemDirectoryHandle} options.directory the new folder is created in it
- * @param {string} options.name name of the new folder
  * @param {PackageFiles} options.files
- * @param {string[]} options.paths the .ktx2 files to export
- * @param {Map<string, Set<string>>} options.usedSlots see presetTextures
- * @param {(bytes: Uint8Array) => Promise<object>} options.convert see CompiledTextureExporter.export
- * @param {number} options.parallel how many textures to export at the same time
+ * @param {Map<string, string>} options.images the .ktx2 files to convert -> path of the image to
+ *   write, .png or .tif
+ * @param {Map<string, {slots: Set<string>}>} options.usage see presetTextures
+ * @param {(bytes: Uint8Array, format: string) => Promise<object>} options.convert see
+ *   CompiledTextureExporter.export
+ * @param {number} options.parallel how many textures to convert at the same time
  * @param {(done: number, total: number) => void} options.onProgress
  * @param {AbortSignal} options.signal finishes the textures being written, then stops
- * @returns {Promise<{folder: string, exported: number, renamed: string[], problems: string[]}>}
- *   A texture that can't be read or converted is a problem; a failing write throws.
+ * @param {(path: string, content: Blob | string) => Promise<void>} options.write
+ * @returns {Promise<{exported: string[], problems: string[]}>} exported: .ktx2 paths. A texture
+ *   that can't be read or converted is a problem; a failing write throws.
  */
-async function exportTextures({ directory, name, files, paths, usedSlots, convert, parallel, onProgress, signal }) {
-    const root = await createNewFolder(directory, name);
-    const images = imagePaths(paths);
-    const renamed = [];
+async function convertTextures({ files, images, usage, convert, parallel, onProgress, signal, write }) {
     const problems = [];
-    let exported = 0;
-    const exportTexture = async (path) => {
-        const image = images.get(path);
+    const exported = [];
+    const convertTexture = async (path, image) => {
         let texture;
         let settings; // [file name suffix, text]
         try {
@@ -121,12 +121,13 @@ async function exportTextures({ directory, name, files, paths, usedSlots, conver
             if (!response.ok) {
                 throw new Error(`${response.status} ${response.statusText}`);
             }
-            texture = await convert(new Uint8Array(await response.arrayBuffer()));
+            const format = /\.tiff?$/i.test(image) ? "tiff" : "png";
+            texture = await convert(new Uint8Array(await response.arrayBuffer()), format);
             // Material libraries use <image>.FLAGS instead, which the builder copies.
             if (files.has(`${path}.FLAGS`)) {
                 settings = [".FLAGS", await files.text(`${path}.FLAGS`)];
             } else if (!/^MaterialLibs\//i.test(path)) {
-                settings = [".xml", textureXml(texture, usedSlots.get(path) ?? [])];
+                settings = [".xml", textureXml(texture, usage.get(path)?.slots ?? [])];
             }
         } catch (error) {
             if (signal.aborted) {
@@ -137,24 +138,21 @@ async function exportTextures({ directory, name, files, paths, usedSlots, conver
                 return;
             }
         }
-        await writeFile(root, image, texture.png);
+        await write(image, texture.image);
         if (settings !== undefined) {
-            await writeFile(root, image + settings[0], settings[1]);
+            await write(image + settings[0], settings[1]);
         }
-        const source = path.replace(CompiledTexture, "");
-        if (image.toLowerCase() !== source.toLowerCase()) {
-            renamed.push(`${source} -> ${image.split("/").pop()}`);
-        }
-        exported++;
+        exported.push(path);
     };
+    const queue = [...images];
     let next = 0;
     let done = 0;
     let failed = false;
     const run = async () => {
-        while (next < paths.length && !signal.aborted && !failed) {
-            onProgress(done, paths.length);
+        while (next < queue.length && !signal.aborted && !failed) {
+            onProgress(done, queue.length);
             try {
-                await exportTexture(paths[next++]);
+                await convertTexture(...queue[next++]);
             } catch (error) {
                 failed = true; // e.g. the disk is full: the others stop too
                 throw error;
@@ -163,6 +161,29 @@ async function exportTextures({ directory, name, files, paths, usedSlots, conver
         }
     };
     await Promise.all(Array.from({ length: parallel }, run));
+    return { exported, problems };
+}
+
+/**
+ * Exports textures of a package as .png into a new folder.
+ * @param {object} options those of convertTextures without images and write, and:
+ * @param {FileSystemDirectoryHandle} options.directory the new folder is created in it
+ * @param {string} options.name name of the new folder
+ * @param {string[]} options.paths the .ktx2 files to export
+ * @returns {Promise<{folder: string, exported: number, renamed: string[], problems: string[]}>}
+ */
+async function exportTextures({ directory, name, paths, ...options }) {
+    const root = await createNewFolder(directory, name);
+    const images = imagePaths(paths);
+    const { exported, problems } = await convertTextures({
+        ...options,
+        images,
+        write: (path, content) => writeFile(root, path, content)
+    });
+    const renamed = exported
+        .map((path) => [path.replace(CompiledTexture, ""), images.get(path)])
+        .filter(([source, image]) => source.toLowerCase() !== image.toLowerCase())
+        .map(([source, image]) => `${source} -> ${image.split("/").pop()}`);
     if (renamed.length > 0 || problems.length > 0) {
         const notes = [];
         if (renamed.length > 0) {
@@ -178,7 +199,7 @@ async function exportTextures({ directory, name, files, paths, usedSlots, conver
         }
         await writeFile(root, "export_notes.txt", notes.join("\r\n"));
     }
-    return { folder: root.name, exported, renamed, problems };
+    return { folder: root.name, exported: exported.length, renamed, problems };
 }
 
-export { exportTextures, imagePaths, packageTextures, presetTextures };
+export { convertTextures, exportTextures, imagePaths, packageTextures, presetTextures };

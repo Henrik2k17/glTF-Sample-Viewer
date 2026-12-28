@@ -2,6 +2,7 @@ import { createApp } from "vue/dist/vue.cjs.js";
 import { Subject } from "rxjs";
 import "./sass.scss";
 import Buefy from "@ntohq/buefy-next";
+import { LiveryDialog } from "./livery_dialog.js";
 import { PainterDialog } from "./painter_dialog.js";
 
 // collapseActiveTab ids of the Animations, Inspector, Materials and Behavior tabs (index.html)
@@ -78,7 +79,15 @@ const appCreated = createApp({
             textureExportCancelled: new Subject(),
             textureExportScope: "preset",
             textureExportStatus: "",
-            textureExportRunning: false,
+            textureExportRunning: false, // also while a livery is created
+            liveryDialogOpened: new Subject(),
+            liveryFormChanged: new Subject(), // the changed fields
+            liveryCreateRequested: new Subject(),
+            liveryDialogOpen: false,
+            liveryForm: undefined, // see newLiveryForm in logic/livery_project.js
+            liveryChoices: undefined, // what the dialog offers for the loaded aircraft
+            liveryCheck: undefined, // { errors, warnings, packageName: the suggested one }
+            liveryStatus: "",
             textureFolderAdd: new Subject(),
             textureFolderRemove: new Subject(),
             textureFolderMove: new Subject(),
@@ -307,7 +316,7 @@ const appCreated = createApp({
             environmentVisiblePrefState: true
         };
     },
-    components: { PainterDialog },
+    components: { LiveryDialog, PainterDialog },
     watch: {
         selectedAnimations: function (newValue) {
             this.selectedAnimationsChanged.next(newValue);

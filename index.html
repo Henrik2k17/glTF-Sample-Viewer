@@ -260,6 +260,75 @@
                                     <p class="packageStatus" v-if="exportStatus">{{ exportStatus }}</p>
                                 </div>
 
+                                <!-- Texture lookup folders: searched for textures the model doesn't ship with -->
+                                <div class="textureFolders">
+                                    <label class="label">Texture folders</label>
+                                    <p class="textureFoldersInfo" v-if="!textureFoldersSupported">
+                                        Texture folders need folder access, available in Chrome and Edge.
+                                    </p>
+                                    <template v-else>
+                                        <p class="textureFoldersInfo">
+                                            Searched top to bottom (subfolders included) for textures that were not found next to the model.
+                                        </p>
+                                        <div v-for="(folder, folderIndex) in textureFolders" v-bind:key="folder.id" class="textureFolderRow">
+                                            <div class="textureFolderText">
+                                                <span class="textureFolderName" v-bind:title="folder.name">{{ folder.name }}</span>
+                                                <span class="textureFolderStatus" v-bind:class="'textureFolderStatus-' + folder.status">{{ textureFolderStatus(folder) }}</span>
+                                            </div>
+                                            <button class="button is-small textureFolderBtn" title="Move up" v-bind:disabled="folderIndex === 0"
+                                                v-on:click="textureFolderMove.next({ id: folder.id, offset: -1 })">&#9650;</button>
+                                            <button class="button is-small textureFolderBtn" title="Move down" v-bind:disabled="folderIndex === textureFolders.length - 1"
+                                                v-on:click="textureFolderMove.next({ id: folder.id, offset: 1 })">&#9660;</button>
+                                            <button class="button is-small textureFolderBtn" title="Rescan" v-bind:disabled="folder.status === 'needsAccess' || folder.status === 'scanning'"
+                                                v-on:click="textureFolderRescan.next(folder.id)">&#8635;</button>
+                                            <button class="button is-small textureFolderBtn" title="Remove"
+                                                v-on:click="textureFolderRemove.next(folder.id)">&#10005;</button>
+                                        </div>
+                                        <div class="textureFoldersToolbar">
+                                            <button class="button is-small is-rounded is-outlined" v-on:click="textureFolderAdd.next(undefined)">Add folder</button>
+                                            <button class="button is-small is-rounded textureFoldersAllow" v-if="textureFoldersNeedAccess"
+                                                v-on:click="textureFolderAccess.next(undefined)">Allow access</button>
+                                            <button class="button is-small is-rounded is-outlined" v-on:click="modelReloadRequested.next(undefined)">Reload model</button>
+                                        </div>
+                                    </template>
+                                </div>
+                            </div>
+                        </b-tab-item>
+
+
+                        <!-- Liveries: a new livery for the loaded aircraft and the exports to paint one -->
+                        <b-tab-item label="Liveries" icon="video" class="tabItemScrollable tab-item" :order="0.5">
+                            <template #header>
+                                <div id="tabHeader10" @click="collapseActiveTab($event, 10)"
+                                    v-bind:style="[tabContentHidden === false && activeTab === 10 ? {'height': '100%'} : {}]">
+                                    <img v-bind:src="[tabContentHidden === false && activeTab === 10 ? 'assets/ui/Liveries 50X50.svg' : 'assets/ui/Liveries 30X30.svg']"
+                                        v-bind:width="[tabContentHidden === false && activeTab === 10 ? '50px' : '30px']"
+                                        v-bind:style="[tabContentHidden === false && activeTab === 10 ? {'height': '100%'} : {}]">
+                                    <span
+                                        v-show='isMobile === false && (tabContentHidden === true || activeTab !== 10)'>
+                                        Liveries
+                                    </span>
+                                </div>
+                            </template>
+
+                            <div class="tabContent">
+                                <img src="assets/ui/Navigation_right_20px.svg" class="tabNavigationIcon" width="30px"
+                                    @click="collapseActiveTab($event, 10)">
+                                <h2 class="title is-spaced">Liveries</h2>
+                                <p class="packageInfo" v-if="loadMode !== 'package' || loadedPackagePreset === ''">
+                                    Load a preset of an MSFS package on the Models tab to create a livery for it or to export its textures.
+                                </p>
+
+                                <!-- SDK project of a new livery -->
+                                <div class="modelExport" v-else>
+                                    <label class="label">Create livery</label>
+                                    <p class="textureFoldersInfo">
+                                        Makes an MSFS 2024 SDK project with a new livery for this aircraft, ready to paint and build. It starts from the livery chosen on the Models tab.
+                                    </p>
+                                    <button class="button is-small is-rounded is-outlined" v-bind:disabled="exporting"
+                                        v-on:click="liveryDialogOpened.next()">Create livery…</button>
+                                </div>
+
                                 <!-- Export of the shown model for Substance 3D Painter -->
                                 <div class="modelExport">
                                     <label class="label">Export for Substance Painter</label>
@@ -299,42 +368,8 @@
                                         <p class="packageStatus" v-if="textureExportStatus">{{ textureExportStatus }}</p>
                                     </template>
                                 </div>
-
-                                <!-- Texture lookup folders: searched for textures the model doesn't ship with -->
-                                <div class="textureFolders">
-                                    <label class="label">Texture folders</label>
-                                    <p class="textureFoldersInfo" v-if="!textureFoldersSupported">
-                                        Texture folders need folder access, available in Chrome and Edge.
-                                    </p>
-                                    <template v-else>
-                                        <p class="textureFoldersInfo">
-                                            Searched top to bottom (subfolders included) for textures that were not found next to the model.
-                                        </p>
-                                        <div v-for="(folder, folderIndex) in textureFolders" v-bind:key="folder.id" class="textureFolderRow">
-                                            <div class="textureFolderText">
-                                                <span class="textureFolderName" v-bind:title="folder.name">{{ folder.name }}</span>
-                                                <span class="textureFolderStatus" v-bind:class="'textureFolderStatus-' + folder.status">{{ textureFolderStatus(folder) }}</span>
-                                            </div>
-                                            <button class="button is-small textureFolderBtn" title="Move up" v-bind:disabled="folderIndex === 0"
-                                                v-on:click="textureFolderMove.next({ id: folder.id, offset: -1 })">&#9650;</button>
-                                            <button class="button is-small textureFolderBtn" title="Move down" v-bind:disabled="folderIndex === textureFolders.length - 1"
-                                                v-on:click="textureFolderMove.next({ id: folder.id, offset: 1 })">&#9660;</button>
-                                            <button class="button is-small textureFolderBtn" title="Rescan" v-bind:disabled="folder.status === 'needsAccess' || folder.status === 'scanning'"
-                                                v-on:click="textureFolderRescan.next(folder.id)">&#8635;</button>
-                                            <button class="button is-small textureFolderBtn" title="Remove"
-                                                v-on:click="textureFolderRemove.next(folder.id)">&#10005;</button>
-                                        </div>
-                                        <div class="textureFoldersToolbar">
-                                            <button class="button is-small is-rounded is-outlined" v-on:click="textureFolderAdd.next(undefined)">Add folder</button>
-                                            <button class="button is-small is-rounded textureFoldersAllow" v-if="textureFoldersNeedAccess"
-                                                v-on:click="textureFolderAccess.next(undefined)">Allow access</button>
-                                            <button class="button is-small is-rounded is-outlined" v-on:click="modelReloadRequested.next(undefined)">Reload model</button>
-                                        </div>
-                                    </template>
-                                </div>
                             </div>
                         </b-tab-item>
-
 
                         <b-tab-item label="Display" icon="library-music" class="tabItemScrollable tab-item" :order="1">
                             <template #header>
@@ -1259,6 +1294,11 @@
                     <painter-dialog v-if="painterDialogOpen && painterSummary" v-bind:udims="painterUdims" v-on:update:udims="painterUdimsChanged.next($event)" v-model:texture-size="painterTextureSize"
                         v-bind:materials="painterSummary.materials" v-bind:exporting="exporting" v-bind:status="painterStatus"
                         v-on:export="exportPainterRequested.next()" v-on:close="painterDialogOpen = false"></painter-dialog>
+
+                    <livery-dialog v-if="liveryDialogOpen" v-bind:form="liveryForm" v-bind:choices="liveryChoices" v-bind:check="liveryCheck"
+                        v-bind:exporting="exporting" v-bind:status="liveryStatus"
+                        v-on:change="liveryFormChanged.next($event)" v-on:create="liveryCreateRequested.next()"
+                        v-on:cancel="textureExportCancelled.next()" v-on:close="liveryDialogOpen = false"></livery-dialog>
 
                     <!-- Texture viewer (Materials tab); main.js draws the pixels into #textureViewerCanvas -->
                     <div v-if="textureViewer.open" class="textureViewer" v-on:click.self="textureViewerChanged.next({ open: false })"

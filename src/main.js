@@ -35,7 +35,17 @@ import {
     releaseVirtualFiles,
     scanDirectory
 } from "./logic/msfs_package.js";
-import { exportTextures, packageTextures, presetTextures } from "./logic/msfs_texture_export.js";
+import { convertTextures, exportTextures, packageTextures, presetTextures } from "./logic/msfs_texture_export.js";
+import {
+    checkLiveryForm,
+    liveryProjectFiles,
+    newLiveryForm,
+    readLiverySource,
+    renamedTextures,
+    selectedImages,
+    suggestPackageName
+} from "./logic/livery_project.js";
+import { ZipWriter } from "./logic/zip_writer.js";
 import { app } from "./ui/ui.js";
 import { EMPTY, Observable, from, merge, of } from "rxjs";
 import { mergeMap, map, share, catchError, switchMap, tap } from "rxjs/operators";
@@ -142,7 +152,7 @@ export default async () => {
         liveryParam: new URLSearchParams(window.location.search).get("livery") ?? undefined, // until used once
         loading: 0 // generation, to drop results of superseded loads
     };
-    let textureExport = undefined; // AbortController of the running texture export
+    let textureExport = undefined; // AbortController of the running texture export or livery creation
 
     state.renderingParameters.useDirectionalLightsWithDisabledIBL = true;
     // MSFS assets have no behaviour graphs (KHR_interactivity); the physics engine
@@ -721,6 +731,7 @@ export default async () => {
         app.loadedPackagePreset = "";
         app.packageLiveries = [];
         app.selectedPackageLivery = "";
+        app.liveryDialogOpen = false;
         try {
             const packages = await load();
             if (generation !== msfsPackage.loading) {
@@ -786,7 +797,8 @@ export default async () => {
             const items = await buildPresetTree(preset);
             // Liveries whose required tags the preset has. The selection is kept while it is
             // available ("none" = without livery); otherwise ?livery= (once) or the first one.
-            const liveries = (await findLiveries(preset, items)).filter((livery) => livery.available);
+            const allLiveries = await findLiveries(preset, items);
+            const liveries = allLiveries.filter((livery) => livery.available);
             const titleCount = (title) => liveries.filter((other) => other.title === title).length;
             const wantedLivery = (msfsPackage.liveryParam ?? "").toLowerCase();
             msfsPackage.liveryParam = undefined;
@@ -831,7 +843,10 @@ export default async () => {
             );
             app.packageStatus = "Loading textures and geometry…";
             app.loadedPackagePreset = id;
+            msfsPackage.preset = preset;
             msfsPackage.presetFiles = preset.files;
+            msfsPackage.liveries = allLiveries;
+            msfsPackage.livery = livery;
             msfsPackage.presetTextures = presetTextures(json, preset.files);
             msfsPackage.sourceTextures = json.extras?.msfsSourceTextures ?? {};
             uiModel.packageModels.next({ mainFile: msfsPackage.objectUrl, package: true, presetId: id });
@@ -2607,8 +2622,8 @@ export default async () => {
         if (app.exporting) {
             return;
         }
-        const { presetFiles: files, presetTextures: usedSlots } = msfsPackage;
-        const paths = scope === "package" ? packageTextures(files) : [...usedSlots.keys()];
+        const { presetFiles: files, presetTextures: usage } = msfsPackage;
+        const paths = scope === "package" ? packageTextures(files) : [...usage.keys()];
         if (paths.length === 0) {
             app.warn("The package has no compiled textures (.ktx2) to export.");
             return;
@@ -2627,8 +2642,8 @@ export default async () => {
                 name: `${files.label.split("/").pop()}_textures`.replace(/[\\/:*?"<>|]+/g, "_"),
                 files,
                 paths,
-                usedSlots,
-                convert: (bytes) => exporter.export(bytes),
+                usage,
+                convert: (bytes, format) => exporter.export(bytes, format),
                 parallel,
                 onProgress: (done, total) => (app.textureExportStatus = `Writing textures: ${done} / ${total}`),
                 signal
@@ -2645,6 +2660,125 @@ export default async () => {
                 console.error("Exporting the textures failed", error);
                 app.error(`Export failed: ${error?.message ?? error}`, 10000);
             }
+        } finally {
+            exporter?.dispose();
+            textureExport = undefined;
+            app.textureExportRunning = false;
+            app.exporting = false;
+        }
+    });
+
+    // "Create livery": an SDK project for a new livery of the loaded aircraft, as a .zip
+    // (logic/livery_project.js). Browsers refuse to write .cfg files into a picked folder.
+    const LiveryCreatorKey = "liveryCreator";
+    let liverySource = undefined; // see readLiverySource
+    const checkLivery = () => {
+        app.liveryCheck = {
+            ...checkLiveryForm(app.liveryForm, liverySource),
+            packageName: suggestPackageName(app.liveryForm, liverySource)
+        };
+    };
+    app.liveryDialogOpened.subscribe(async () => {
+        const { preset, livery } = msfsPackage;
+        app.liveryStatus = "";
+        try {
+            // another preset or livery changes the choices; the entered text is kept
+            if (liverySource === undefined || liverySource.preset !== preset || liverySource.base !== livery) {
+                const source = await readLiverySource({
+                    preset,
+                    items: [...msfsPackage.byId.values()],
+                    liveries: msfsPackage.liveries,
+                    base: livery,
+                    usage: msfsPackage.presetTextures
+                });
+                if (preset !== msfsPackage.preset || livery !== msfsPackage.livery) {
+                    return;
+                }
+                liverySource = { ...source, preset, usage: msfsPackage.presetTextures };
+                let creator = "";
+                try {
+                    creator = window.localStorage.getItem(LiveryCreatorKey) ?? "";
+                } catch {
+                    // storage may be blocked
+                }
+                app.liveryForm = newLiveryForm(liverySource, creator, app.liveryForm);
+                app.liveryChoices = {
+                    aircraft: liverySource.simObject.split("/").pop(),
+                    base: livery?.title,
+                    tags: liverySource.tags,
+                    textures: liverySource.textures,
+                    takesAircraftOptions: liverySource.takesAircraftOptions,
+                    inheritsAircraftOptions: liverySource.aircraftOptions !== undefined
+                };
+            }
+            checkLivery();
+            app.liveryDialogOpen = true;
+        } catch (error) {
+            console.error("Preparing the livery failed", error);
+            app.error(`The livery can't be prepared: ${error?.message ?? error}`, 10000);
+        }
+    });
+    app.liveryFormChanged.subscribe((change) => {
+        app.liveryForm = { ...app.liveryForm, ...change };
+        app.liveryStatus = "";
+        checkLivery();
+    });
+    app.liveryCreateRequested.subscribe(async () => {
+        if (app.exporting || app.liveryCheck.errors.length > 0) {
+            return;
+        }
+        const source = liverySource;
+        const form = JSON.parse(JSON.stringify(app.liveryForm));
+        const packageName = form.packageName ?? suggestPackageName(form, source);
+        app.exporting = true;
+        app.textureExportRunning = true;
+        app.liveryStatus = "Creating the project…";
+        textureExport = new AbortController();
+        const { signal } = textureExport;
+        const parallel = Math.min(TextureExportWorkers, navigator.hardwareConcurrency ?? 1);
+        let exporter;
+        try {
+            window.localStorage.setItem(LiveryCreatorKey, form.creator.trim());
+        } catch {
+            // storage may be blocked
+        }
+        try {
+            const zip = new ZipWriter();
+            const add = (path, content) => zip.add(`${packageName}/${path}`, content);
+            for (const [path, content] of await liveryProjectFiles(form, source)) {
+                await add(path, content);
+            }
+            exporter = view.createCompiledTextureExporter(parallel);
+            const { exported, problems } = await convertTextures({
+                files: source.files,
+                images: selectedImages(form, source),
+                usage: source.usage,
+                convert: (bytes, format) => exporter.export(bytes, format),
+                parallel,
+                onProgress: (done, total) => (app.liveryStatus = `Writing textures: ${done} / ${total}`),
+                signal,
+                write: add
+            });
+            if (signal.aborted) {
+                app.liveryStatus = "Cancelled.";
+                return;
+            }
+            problems.push(...renamedTextures(form, source).map((name) => `${name}: saved as .png, so the aircraft doesn't find it`));
+            if (problems.length > 0) {
+                await add("livery_notes.txt", ["Problems:", ...problems, ""].join("\r\n"));
+            }
+            const blob = zip.finish();
+            const url = URL.createObjectURL(blob);
+            downloadDataURL(`${packageName}.zip`, url);
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
+            app.liveryStatus =
+                `Saved ${packageName}.zip (${(blob.size / 2 ** 20).toFixed(1)} MB, ${exported.length} textures). ` +
+                `Extract it and open ${packageName}.xml in the simulator's Project Editor` +
+                (problems.length > 0 ? `; ${problems.length} textures had problems, see livery_notes.txt.` : ".");
+        } catch (error) {
+            console.error("Creating the livery failed", error);
+            app.liveryStatus = "";
+            app.error(`The livery was not created: ${error?.message ?? error}`, 10000);
         } finally {
             exporter?.dispose();
             textureExport = undefined;
