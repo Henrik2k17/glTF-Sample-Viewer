@@ -53,6 +53,10 @@ GOOD TO KNOW
 - "Create livery..." on the Liveries tab makes an MSFS 2024 SDK project for a new livery of the loaded
   aircraft. Extract the .zip, replace the textures with the painted ones of the same name, and open
   the project's .xml in the simulator's Project Editor to build it.
+- The Decal Livery tab turns parts cut out of the exported .glb into decal models of a livery. Import
+  the cut .glb with the same aircraft loaded, make a list of materials (colors or textures) and choose
+  one for each color of the cut masks, or for single parts. Check the result with "Show on the aircraft", then use "Create livery..." or
+  export the models. Parts that bend, such as wing skins, aren't supported yet.
 - To get a package's own textures as .png with their MSFS settings (.png.xml), use "Export MSFS
   textures" on the viewer's Liveries tab. The menu item of the same name in Painter exports what you
   painted.

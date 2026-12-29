@@ -20,7 +20,8 @@ const TextFields = [
 export const LiveryDialog = {
     props: {
         form: { type: Object, required: true },
-        // { aircraft, base, tags, textures, takesAircraftOptions, inheritsAircraftOptions }
+        // { aircraft, base, tags, textures, decals: number of parts, takesAircraftOptions,
+        //   inheritsAircraftOptions }
         choices: { type: Object, required: true },
         check: { type: Object, required: true }, // { errors, warnings, packageName }
         exporting: Boolean,
@@ -113,6 +114,13 @@ export const LiveryDialog = {
                         <span class="painterTexture">{{ form.aircraftOptions ? "Adds " + form.aircraftOptions.name : choices.inheritsAircraftOptions ? "Copies the base livery's options" : "Optional: the aircraft's options, from the paint kit" }}</span>
                     </span>
                 </div>
+                <label class="liveryField" v-if="choices.decals > 0">
+                    <span>Decals</span>
+                    <span>
+                        <input type="checkbox" v-bind:checked="form.decals" v-on:change="$emit('change', { decals: $event.target.checked })">
+                        Add the {{ choices.decals }} parts with a material on the Decal Livery tab
+                    </span>
+                </label>
                 <fieldset class="liveryTags" v-if="choices.tags.length > 0">
                     <legend>Required tags: the variants the livery is for (all ticked tags must match)</legend>
                     <label v-for="tag in shownTags" v-bind:key="tag.name">

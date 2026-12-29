@@ -1504,6 +1504,85 @@ $checker: repeating-conic-gradient(#555 0% 25%, #3a3a3a 0% 50%) 50% / 12px 12px;
 }
 .liveryWarnings { margin-bottom: 0.5em; }
 
+/* Decal Livery tab */
+.decalTools {
+    display: flex;
+    gap: 0.35em;
+    .input { flex: 1; min-width: 0; }
+}
+.decalList {
+    max-height: 20em;
+    margin-bottom: 0.5em;
+}
+.decalPart { white-space: normal; }
+.decalSwatch {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border: 1px solid #8a8a8a;
+    border-radius: 2px;
+    &.is-empty { border-style: dashed; }
+}
+.tabContent .decalSelect.select:not(.is-multiple) {
+    flex: none;
+    width: 9.5em;
+}
+.decalGroup {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    padding: 4px;
+    + .decalPart { margin-top: 2px; }
+}
+.decalToggle {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    &::before { content: "\25B8"; }
+    &[aria-expanded="true"]::before { content: "\25BE"; }
+    &:focus-visible { outline: 2px solid #f2f2f2; }
+}
+.decalGroupPart { padding-left: 1.5em; }
+.decalMaterial {
+    margin-bottom: 0.3em;
+    background: #2f2f2f;
+    border-radius: 3px;
+    .textureFolderRow { margin-bottom: 0; }
+    .input { flex: 1; min-width: 0; }
+    summary {
+        padding: 0 0.4em 0.4em;
+        font-size: 12px;
+        cursor: pointer;
+    }
+}
+.decalCount {
+    flex: none;
+    font-size: 12px;
+    opacity: 0.7;
+}
+.decalText {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+.decalName { overflow-wrap: anywhere; }
+/* a button that opens the file dialog of the input in it, which stays reachable by keyboard */
+.decalFile {
+    position: relative;
+    input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+    &:focus-within { outline: 2px solid #f2f2f2; }
+}
+
 /* Configs tab */
 .viewConfigForm {
     display: flex;

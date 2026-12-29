@@ -2,6 +2,7 @@ import { createApp } from "vue/dist/vue.cjs.js";
 import { Subject } from "rxjs";
 import "./sass.scss";
 import Buefy from "@ntohq/buefy-next";
+import { DecalLiveryPanel } from "./decal_livery_panel.js";
 import { LiveryDialog } from "./livery_dialog.js";
 import { MaterialTypes } from "../logic/msfs_material_model.js";
 import { PainterDialog } from "./painter_dialog.js";
@@ -95,6 +96,15 @@ const appCreated = createApp({
             liveryChoices: undefined, // what the dialog offers for the loaded aircraft
             liveryCheck: undefined, // { errors, warnings, packageName: the suggested one }
             liveryStatus: "",
+            // Decal Livery tab, see ui/decal_livery_panel.js
+            decalImported: new Subject(), // the .glb
+            decalsChanged: new Subject(), // the changed fields of decals
+            decalTexturesChosen: new Subject(), // { id: of the material, files }, assigned by name
+            decalPreviewRequested: new Subject(),
+            decalExportRequested: new Subject(),
+            decals: undefined,
+            decalBase: undefined, // title of the livery whose models are extended
+            decalStatus: "",
             // Configs tab (logic/view_configs.js), each with the configuration's name
             viewConfigSaved: new Subject(),
             viewConfigApplied: new Subject(),
@@ -338,7 +348,7 @@ const appCreated = createApp({
             environmentVisiblePrefState: true
         };
     },
-    components: { LiveryDialog, PainterDialog },
+    components: { DecalLiveryPanel, LiveryDialog, PainterDialog },
     watch: {
         selectedAnimations: function (newValue) {
             this.selectedAnimationsChanged.next(newValue);

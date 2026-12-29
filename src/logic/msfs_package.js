@@ -1785,6 +1785,8 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
     // common models), Livery_LOD00.gltf or the first LOD of livery.xml, merged like MergeModels.
     // A variation of a non-modular SimObject has the same role: its texture.<texture> folder
     // replaces textures that the glTF's URIs find elsewhere (the base livery).
+    // A preview (Decal Livery tab) only has what differs from the livery it is based on.
+    const liveryFolders = [livery?.folder, livery?.base?.folder].filter((folder) => folder !== undefined);
     const overridingTextureFolders = (item) => {
         if (livery === undefined) {
             return preset.variationTextureFolders ?? [];
@@ -1795,7 +1797,9 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
             item.model ? `texture.${item.model}` : undefined,
             "texture"
         ];
-        return names.filter((name) => name !== undefined).map((name) => `${livery.folder}/${name}`);
+        return liveryFolders.flatMap((folder) =>
+            names.filter((name) => name !== undefined).map((name) => `${folder}/${name}`)
+        );
     };
     for (const item of all) {
         item.liveryGltfs = [];
@@ -1804,8 +1808,8 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
         }
         const tags = item.kind === "model" ? [item.model] : item.kind === "attachment" ? item.tags ?? [] : [];
         for (const tag of tags) {
-            const folder = `${livery.folder}/model.${tag}`;
-            if (!files.hasFolder(folder)) {
+            const folder = liveryFolders.map((root) => `${root}/model.${tag}`).find((root) => files.hasFolder(root));
+            if (folder === undefined) {
                 continue;
             }
             try {
@@ -2032,6 +2036,10 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
         // the source file (material editor: saving)
         (json.materials ?? []).forEach((material, index) => {
             material.extras = { ...material.extras, msfsPackageItem: item.id, msfsSource: { path: gltfPath, index } };
+        });
+        // the same for the nodes (Decal Livery tab: finds the original of an exported part)
+        (json.nodes ?? []).forEach((node, index) => {
+            node.extras = { ...node.extras, msfsSource: { path: gltfPath, index, item: item.id } };
         });
         // the entry each animation comes from: behaviors drive the animations of their own model
         for (const animation of json.animations ?? []) {

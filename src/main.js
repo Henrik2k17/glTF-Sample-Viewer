@@ -39,7 +39,16 @@ import {
 } from "./logic/msfs_package.js";
 import { convertTextures, exportTextures, packageTextures, presetTextures } from "./logic/msfs_texture_export.js";
 import {
+    PreviewFolder,
+    aircraftParts,
+    assignTextures,
+    assignMaterials,
+    buildDecalModels,
+    importDecals
+} from "./logic/decal_livery.js";
+import {
     checkLiveryForm,
+    editCfg,
     liveryProjectFiles,
     newLiveryForm,
     readLiverySource,
@@ -156,6 +165,8 @@ export default async () => {
         loading: 0 // generation, to drop results of superseded loads
     };
     let textureExport = undefined; // AbortController of the running texture export or livery creation
+    // Decal Livery tab
+    let decalData = undefined; // see importDecals
 
     state.renderingParameters.useDirectionalLightsWithDisabledIBL = true;
     // MSFS assets have no behaviour graphs (KHR_interactivity); the physics engine
@@ -741,6 +752,7 @@ export default async () => {
         app.selectedPackageLivery = "";
         app.packageTextureFoldersFirst = false;
         app.liveryDialogOpen = false;
+        resetDecals();
         try {
             const packages = await load();
             if (generation !== msfsPackage.loading) {
@@ -808,6 +820,9 @@ export default async () => {
             return;
         }
         const generation = ++msfsPackage.loading;
+        if (id !== app.loadedPackagePreset) {
+            resetDecals(); // made for another aircraft
+        }
         app.packageError = "";
         app.packageStatus = `Reading the configuration of ${preset.title}…`;
         uiModel.goToLoadingState();
@@ -816,6 +831,10 @@ export default async () => {
             // Liveries whose required tags the preset has. The selection is kept while it is
             // available ("none" = without livery); otherwise ?livery= (once) or the first one.
             const allLiveries = await findLiveries(preset, items);
+            const preview = allLiveries.find((entry) => entry.id === decalPreviewId(preset));
+            if (preview !== undefined) {
+                Object.assign(preview, { isPreview: true, base: msfsPackage.previewBase });
+            }
             const liveries = allLiveries.filter((livery) => livery.available);
             const titleCount = (title) => liveries.filter((other) => other.title === title).length;
             const wantedLivery = (msfsPackage.liveryParam ?? "").toLowerCase();
@@ -862,6 +881,8 @@ export default async () => {
             msfsPackage.presetFiles = preset.files;
             msfsPackage.liveries = allLiveries;
             msfsPackage.livery = livery;
+            msfsPackage.nodes = json.nodes;
+            app.decalBase = baseLivery()?.title;
             msfsPackage.presetTextures = presetTextures(json, preset.files);
             msfsPackage.sourceTextures = json.extras?.msfsSourceTextures ?? {};
             uiModel.packageModels.next({ mainFile: msfsPackage.objectUrl, package: true, presetId: id });
@@ -2833,7 +2854,8 @@ export default async () => {
         };
     };
     app.liveryDialogOpened.subscribe(async () => {
-        const { preset, livery } = msfsPackage;
+        const { preset } = msfsPackage;
+        const livery = baseLivery();
         app.liveryStatus = "";
         try {
             // another preset or livery changes the choices; the entered text is kept
@@ -2841,11 +2863,11 @@ export default async () => {
                 const source = await readLiverySource({
                     preset,
                     items: [...msfsPackage.byId.values()],
-                    liveries: msfsPackage.liveries,
+                    liveries: msfsPackage.liveries.filter(({ isPreview }) => !isPreview),
                     base: livery,
                     usage: msfsPackage.presetTextures
                 });
-                if (preset !== msfsPackage.preset || livery !== msfsPackage.livery) {
+                if (preset !== msfsPackage.preset || livery !== baseLivery()) {
                     return;
                 }
                 liverySource = { ...source, preset, usage: msfsPackage.presetTextures };
@@ -2865,6 +2887,7 @@ export default async () => {
                     inheritsAircraftOptions: liverySource.aircraftOptions !== undefined
                 };
             }
+            app.liveryChoices = { ...app.liveryChoices, decals: decalPartCount() };
             checkLivery();
             app.liveryDialogOpen = true;
         } catch (error) {
@@ -2899,7 +2922,9 @@ export default async () => {
         try {
             const zip = new ZipWriter();
             const add = (path, content) => zip.add(`${packageName}/${path}`, content);
-            for (const [path, content] of await liveryProjectFiles(form, source)) {
+            const withDecals = form.decals && decalPartCount() > 0;
+            const decals = withDecals ? (await buildDecals(source.base)).contents : undefined;
+            for (const [path, content] of await liveryProjectFiles(form, source, decals)) {
                 await add(path, content);
             }
             exporter = view.createCompiledTextureExporter(parallel);
@@ -2940,6 +2965,144 @@ export default async () => {
             app.exporting = false;
         }
     });
+
+    // "Decal Livery": cut parts of the Painter export as models of a livery (logic/decal_livery.js)
+    function resetDecals() {
+        decalData = undefined;
+        app.decals = undefined;
+        app.decalStatus = "";
+    }
+    const decalPartCount = () =>
+        app.decals?.parts.filter(({ areas }) => areas.some(({ key }) => app.decals.assigned[key] !== undefined))
+            .length ?? 0;
+    const decalPreviewId = ({ simObject }) => `${simObject}/${PreviewFolder}`;
+    /** The chosen livery; for the preview of decals the one it is based on. */
+    function baseLivery() {
+        const { livery } = msfsPackage;
+        return livery?.isPreview ? livery.base : livery;
+    }
+    /** The files for the livery's folder, see buildDecalModels. */
+    async function buildDecals(base, options = {}) {
+        const { materials, assigned, lift } = app.decals;
+        return await buildDecalModels(decalData, {
+            materials,
+            assigned,
+            lift: lift / 1000,
+            files: msfsPackage.presetFiles,
+            aircraft: aircraftParts(msfsPackage.nodes, msfsPackage.byId),
+            base,
+            ...options
+        });
+    }
+    /** Runs an action of the tab, which shows its progress and result there. */
+    async function runDecalAction(status, action) {
+        if (app.exporting) {
+            return;
+        }
+        app.exporting = true;
+        app.decalStatus = status;
+        try {
+            app.decalStatus = await action();
+        } catch (error) {
+            console.error("Decal Livery failed", error);
+            app.decalStatus = "";
+            app.error(error?.message ?? String(error), 10000);
+        } finally {
+            app.exporting = false;
+        }
+    }
+    app.decalImported.subscribe((file) =>
+        runDecalAction(`Reading ${file.name}…`, async () => {
+            const { preset, presetFiles, nodes, byId } = msfsPackage;
+            const imported = await importDecals(await file.arrayBuffer(), aircraftParts(nodes, byId).parts, presetFiles);
+            if (preset !== msfsPackage.preset) {
+                return "";
+            }
+            if (imported.parts.length === 0) {
+                throw new Error(`${file.name} has no parts with triangles.`);
+            }
+            // A new cut of the same aircraft keeps the materials
+            const previous = app.decals && { ...app.decals, parts: decalData.parts };
+            decalData = imported;
+            app.decals = {
+                file: file.name,
+                parts: Object.freeze(
+                    imported.parts.map(({ index, name, target, tags, areas, problem, warning }) =>
+                        Object.freeze({ index, name, target, tag: tags?.[0], areas, problem, warning })
+                    )
+                ),
+                tiles: Object.freeze(imported.tiles),
+                removed: imported.removed,
+                ...assignMaterials(imported, previous),
+                lift: previous?.lift ?? 1
+            };
+            return "";
+        })
+    );
+    app.decalsChanged.subscribe((change) => {
+        app.decals = { ...app.decals, ...change };
+        app.decalStatus = "";
+    });
+    app.decalTexturesChosen.subscribe(({ id, files }) => {
+        const assigned = assignTextures(app.decals.tiles, files);
+        app.decals = {
+            ...app.decals,
+            materials: app.decals.materials.map((material) =>
+                material.id === id
+                    ? { ...material, textures: { ...material.textures, ...Object.fromEntries(assigned) } }
+                    : material
+            )
+        };
+        const unused = files.filter((file) => ![...assigned.values()].includes(file));
+        app.decalStatus =
+            unused.length > 0
+                ? `Not named like an original texture, so not assigned: ${unused.map(({ name }) => name).join(", ")}.`
+                : "";
+    });
+    app.decalExportRequested.subscribe(() =>
+        runDecalAction("Building the models…", async () => {
+            const { contents, names } = await buildDecals(baseLivery());
+            const zip = new ZipWriter();
+            for (const [path, content] of contents) {
+                await zip.add(path, content);
+            }
+            const fileName = `${app.decals.file.replace(/\.glb$/i, "")}_livery.zip`;
+            const url = URL.createObjectURL(zip.finish());
+            downloadDataURL(fileName, url);
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
+            return `Saved ${fileName} with ${names.size} parts. Extract it into the livery's folder in PackageSources and build the project.`;
+        })
+    );
+    // The preview is a livery of its own with the new models; the rest comes from its base.
+    app.decalPreviewRequested.subscribe(() =>
+        runDecalAction("Building the models…", async () => {
+            const { preset, presetFiles: files } = msfsPackage;
+            const base = baseLivery();
+            const { contents, names } = await buildDecals(base, { compiledTextures: false });
+            if (preset !== msfsPackage.preset) {
+                return "";
+            }
+            const cfg = base === undefined ? "" : await files.text(`${base.folder}/livery.cfg`);
+            contents.set("livery.cfg", editCfg(cfg, "General", { name: `"Decal preview"` }));
+            const id = decalPreviewId(preset);
+            files.mount(
+                id,
+                [...contents].map(([path, content]) => [path, new File([content], path.split("/").pop())])
+            );
+            msfsPackage.previewBase = base;
+            app.selectedPackageLivery = id;
+            await loadPreset(app.loadedPackagePreset);
+            if (msfsPackage.livery?.id !== id) {
+                return ""; // another livery was chosen meanwhile, or loading failed (Models tab)
+            }
+            const loaded = new Set(msfsPackage.nodes.map((node) => node.name));
+            const missing = [...names.values()].filter((name) => !loaded.has(name));
+            if (missing.length > 0) {
+                throw new Error(`${missing.length} decal parts are missing in the preview, e.g. ${missing[0]}.`);
+            }
+            return `${names.size} parts are shown as the livery "Decal preview". Choose another one on the Models tab to leave it.`;
+        })
+    );
 
     async function buildSavedFiles() {
         const byFile = new Map(); // path -> [{ sourceIndex, doc, toSource }]

@@ -173,6 +173,7 @@ function newLiveryForm(source, creator, previous) {
         textures: source.textures
             .filter(({ group }) => group === "Base livery")
             .map(({ path }) => path),
+        decals: true, // include those of the Decal Livery tab, if there are any
         aircraftOptions: undefined // { name, text } of a chosen LiveryConfig.cfg
     };
 }
@@ -399,9 +400,11 @@ function assetGroup(name, type, assetDir, outputDir) {
  * All files of the project except the textures (see selectedImages).
  * @param {object} form
  * @param {object} source see readLiverySource
+ * @param {Map<string, Blob | string>} [additions] files for the livery's folder, which replace
+ *   those of the base livery (see buildDecalModels)
  * @returns {Promise<Map<string, Blob | string>>} path -> content
  */
-async function liveryProjectFiles(form, source) {
+async function liveryProjectFiles(form, source, additions = new Map()) {
     const { files, simObject, base } = source;
     const packageName = form.packageName ?? suggestPackageName(form, source);
     const folder = liveryFolder(form, source);
@@ -465,8 +468,12 @@ async function liveryProjectFiles(form, source) {
     result.set(`${root}/livery.cfg`, liveryCfg(form, source, options !== undefined));
 
     // The base livery's models, panels and texture fallbacks
+    const replaced = new Set([...additions.keys()].map((path) => path.toLowerCase()));
     for (const path of source.baseFiles) {
         const relative = path.substring(base.folder.length + 1);
+        if (replaced.has(relative.toLowerCase())) {
+            continue;
+        }
         if (/^texture[^/]*\/texture\.cfg$/i.test(relative)) {
             const text = await files.text(path);
             result.set(
@@ -477,6 +484,7 @@ async function liveryProjectFiles(form, source) {
             result.set(`${root}/${relative}`, await (await files.read(path)).blob());
         }
     }
+    additions.forEach((content, path) => result.set(`${root}/${path}`, content));
     return result;
 }
 

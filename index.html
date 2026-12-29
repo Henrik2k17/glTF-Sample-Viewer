@@ -403,6 +403,38 @@
                             </div>
                         </b-tab-item>
 
+                        <!-- Decal Livery: cut parts of the Painter export as models of a livery -->
+                        <b-tab-item label="Decal Livery" icon="video" class="tabItemScrollable tab-item" :order="0.6">
+                            <template #header>
+                                <div id="tabHeader12" @click="collapseActiveTab($event, 12)"
+                                    v-bind:style="[tabContentHidden === false && activeTab === 12 ? {'height': '100%'} : {}]">
+                                    <img v-bind:src="[tabContentHidden === false && activeTab === 12 ? 'assets/ui/Decal Livery 50X50.svg' : 'assets/ui/Decal Livery 30X30.svg']"
+                                        v-bind:width="[tabContentHidden === false && activeTab === 12 ? '50px' : '30px']"
+                                        v-bind:style="[tabContentHidden === false && activeTab === 12 ? {'height': '100%'} : {}]">
+                                    <span
+                                        v-show='isMobile === false && (tabContentHidden === true || activeTab !== 12)'>
+                                        Decal Livery
+                                    </span>
+                                </div>
+                            </template>
+
+                            <div class="tabContent">
+                                <img src="assets/ui/Navigation_right_20px.svg" class="tabNavigationIcon" width="30px"
+                                    @click="collapseActiveTab($event, 12)">
+                                <h2 class="title is-spaced">Decal Livery</h2>
+                                <p class="packageInfo" v-if="loadMode !== 'package' || loadedPackagePreset === ''">
+                                    Load a preset of an MSFS package on the Models tab to make decals for it.
+                                </p>
+                                <p class="packageInfo" v-else-if="!loadedPackagePresetIsModular">
+                                    Not available for this object: it isn't modular, so its liveries can't add models.
+                                </p>
+                                <decal-livery-panel v-else v-bind:decals="decals" v-bind:base="decalBase" v-bind:busy="exporting" v-bind:status="decalStatus"
+                                    v-on:import="decalImported.next($event)" v-on:change="decalsChanged.next($event)"
+                                    v-on:textures="decalTexturesChosen.next($event)"
+                                    v-on:preview="decalPreviewRequested.next()" v-on:export="decalExportRequested.next()"></decal-livery-panel>
+                            </div>
+                        </b-tab-item>
+
                         <!-- Configs: the current camera, display settings, hidden parts and animations under a name -->
                         <b-tab-item label="Configs" icon="video" class="tabItemScrollable tab-item" :order="0.7">
                             <template #header>
