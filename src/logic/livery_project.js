@@ -32,10 +32,15 @@ const folderName = (text) =>
         .replace(/[^A-Za-z0-9-]+/g, "_")
         .replace(/^_+|_+$/g, "");
 
-/** <company>-livery-<aircraft>-<livery>; the company part takes letters and digits only. */
-function suggestPackageName({ creator, name }, { simObject }) {
+/**
+ * <company>-<aircraft>-<airline code>-<registration>, short because the simulator's paths are
+ * limited; without a registration the livery's name tells it apart. The company part takes letters
+ * and digits only.
+ */
+function suggestPackageName({ creator, name, icao, registration }, { simObject }) {
     const company = packageNamePart(creator).replaceAll("-", "").substring(0, 25);
-    return [company, "livery", packageNamePart(baseName(simObject)), packageNamePart(name)]
+    const livery = packageNamePart(registration) || packageNamePart(name);
+    return [company, packageNamePart(baseName(simObject)), packageNamePart(icao), livery]
         .filter((part) => part !== "")
         .join("-");
 }
