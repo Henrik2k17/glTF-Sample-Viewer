@@ -1397,7 +1397,7 @@ const hasObject = (node) =>
  * follows the model's animations. (SDK: Submodel Merging, The Merge Process)
  * Where the sim gives up on a file, the difference is reported and the parts are still shown.
  * @returns {object} map: merged index per node of the file; added: nodes to append;
- *   isShared(index); finish(): moves children and objects of shared nodes to the model's nodes,
+ *   isShared(index); parents: parent per node of the file; finish(): moves children and objects of shared nodes to the model's nodes,
  *   once the file's nodes are remapped
  */
 function mapNodes(merged, json, destination, problems) {
@@ -1482,7 +1482,7 @@ function mapNodes(merged, json, destination, problems) {
             }
         }
     };
-    return { map, added, isShared, finish };
+    return { map, added, isShared, finish, parents };
 }
 
 /**
@@ -1639,7 +1639,12 @@ function appendGltf(merged, json, { sourcePath, textureFolders, resolvedImages, 
             instancing[name] += o.accessors;
         }
     }
+    const rootOf = (node) => (nodes.parents[node] === undefined ? node : rootOf(nodes.parents[node]));
     for (const skin of json.skins ?? []) {
+        if (new Set(skin.joints?.map(rootOf)).size > 1) {
+            // matters for the space of compiled vertices, no longer visible once merged
+            skin.extras = { ...skin.extras, msfsJointsAtFileRoot: true };
+        }
         skin.inverseBindMatrices = add(skin.inverseBindMatrices, "accessors");
         skin.skeleton = nodes.map[skin.skeleton];
         skin.joints = skin.joints?.map((joint) => nodes.map[joint]);
