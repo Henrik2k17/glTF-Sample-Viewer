@@ -97,7 +97,8 @@ const appCreated = createApp({
             liveryCheck: undefined, // { errors, warnings, packageName: the suggested one }
             liveryStatus: "",
             // Decal Livery tab, see ui/decal_livery_panel.js
-            decalImported: new Subject(), // the .glb
+            decalImported: new Subject(), // .glb files
+            decalFileRemoved: new Subject(), // name of the .glb
             decalsChanged: new Subject(), // the changed fields of decals
             decalTexturesChosen: new Subject(), // { id: of the material, files }, assigned by name
             decalPreviewRequested: new Subject(),

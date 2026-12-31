@@ -429,7 +429,7 @@
                                     Not available for this object: it isn't modular, so its liveries can't add models.
                                 </p>
                                 <decal-livery-panel v-else v-bind:decals="decals" v-bind:base="decalBase" v-bind:busy="exporting" v-bind:status="decalStatus"
-                                    v-on:import="decalImported.next($event)" v-on:change="decalsChanged.next($event)"
+                                    v-on:import="decalImported.next($event)" v-on:remove="decalFileRemoved.next($event)" v-on:change="decalsChanged.next($event)"
                                     v-on:textures="decalTexturesChosen.next($event)"
                                     v-on:preview="decalPreviewRequested.next()" v-on:export="decalExportRequested.next()"></decal-livery-panel>
                             </div>

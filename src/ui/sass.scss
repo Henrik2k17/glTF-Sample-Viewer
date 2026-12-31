@@ -1576,6 +1576,12 @@ $checker: repeating-conic-gradient(#555 0% 25%, #3a3a3a 0% 50%) 50% / 12px 12px;
     flex-direction: column;
 }
 .decalName { overflow-wrap: anywhere; }
+.decalFileName {
+    padding: 6px 4px 2px;
+    font-size: 12px;
+    opacity: 0.7;
+    overflow-wrap: anywhere;
+}
 /* a button that opens the file dialog of the input in it, which stays reachable by keyboard */
 .decalFile {
     position: relative;

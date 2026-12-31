@@ -44,6 +44,7 @@ import {
     assignTextures,
     assignMaterials,
     buildDecalModels,
+    combineDecals,
     importDecals
 } from "./logic/decal_livery.js";
 import {
@@ -166,7 +167,8 @@ export default async () => {
     };
     let textureExport = undefined; // AbortController of the running texture export or livery creation
     // Decal Livery tab
-    let decalData = undefined; // see importDecals
+    let decalFiles = []; // see importDecals
+    let decalData = undefined; // their content, see combineDecals
 
     state.renderingParameters.useDirectionalLightsWithDisabledIBL = true;
     // MSFS assets have no behaviour graphs (KHR_interactivity); the physics engine
@@ -2968,6 +2970,7 @@ export default async () => {
 
     // "Decal Livery": cut parts of the Painter export as models of a livery (logic/decal_livery.js)
     function resetDecals() {
+        decalFiles = [];
         decalData = undefined;
         app.decals = undefined;
         app.decalStatus = "";
@@ -3011,34 +3014,55 @@ export default async () => {
             app.exporting = false;
         }
     }
-    app.decalImported.subscribe((file) =>
-        runDecalAction(`Reading ${file.name}…`, async () => {
+    /** Shows the content of the files; the materials and what they are on stay. */
+    function setDecalFiles(imported) {
+        const combined = combineDecals(imported);
+        const previous = app.decals && { ...app.decals, parts: decalData.parts };
+        decalFiles = imported;
+        decalData = combined;
+        app.decals = {
+            files: Object.freeze(imported.map(({ file, parts }) => ({ name: file, count: parts.length }))),
+            parts: Object.freeze(
+                combined.parts.map(({ key, file, name, target, tags, areas, problem, warning }) =>
+                    Object.freeze({ key, file, name, target, tag: tags?.[0], areas, problem, warning })
+                )
+            ),
+            tiles: Object.freeze(combined.tiles),
+            removed: combined.removed,
+            ...assignMaterials(combined, previous),
+            lift: previous?.lift ?? 1
+        };
+    }
+    // Files are added to those already there; one of the same name is a new cut and replaces it.
+    app.decalImported.subscribe((files) =>
+        runDecalAction("Reading the files…", async () => {
             const { preset, presetFiles, nodes, byId } = msfsPackage;
-            const imported = await importDecals(await file.arrayBuffer(), aircraftParts(nodes, byId).parts, presetFiles);
-            if (preset !== msfsPackage.preset) {
-                return "";
+            const { parts: originals } = aircraftParts(nodes, byId);
+            const imported = new Map(decalFiles.map((one) => [one.file, one]));
+            for (const file of files) {
+                app.decalStatus = `Reading ${file.name}…`;
+                let result;
+                try {
+                    result = await importDecals(file.name, await file.arrayBuffer(), originals, presetFiles);
+                } catch (error) {
+                    throw new Error(`${file.name}: ${error?.message ?? error}`);
+                }
+                if (preset !== msfsPackage.preset) {
+                    return "";
+                }
+                if (result.parts.length === 0) {
+                    throw new Error(`${file.name} has no parts with triangles.`);
+                }
+                imported.set(file.name, result);
             }
-            if (imported.parts.length === 0) {
-                throw new Error(`${file.name} has no parts with triangles.`);
-            }
-            // A new cut of the same aircraft keeps the materials
-            const previous = app.decals && { ...app.decals, parts: decalData.parts };
-            decalData = imported;
-            app.decals = {
-                file: file.name,
-                parts: Object.freeze(
-                    imported.parts.map(({ index, name, target, tags, areas, problem, warning }) =>
-                        Object.freeze({ index, name, target, tag: tags?.[0], areas, problem, warning })
-                    )
-                ),
-                tiles: Object.freeze(imported.tiles),
-                removed: imported.removed,
-                ...assignMaterials(imported, previous),
-                lift: previous?.lift ?? 1
-            };
+            setDecalFiles([...imported.values()]);
             return "";
         })
     );
+    app.decalFileRemoved.subscribe((name) => {
+        setDecalFiles(decalFiles.filter(({ file }) => file !== name));
+        app.decalStatus = "";
+    });
     app.decalsChanged.subscribe((change) => {
         app.decals = { ...app.decals, ...change };
         app.decalStatus = "";
@@ -3066,7 +3090,8 @@ export default async () => {
             for (const [path, content] of contents) {
                 await zip.add(path, content);
             }
-            const fileName = `${app.decals.file.replace(/\.glb$/i, "")}_livery.zip`;
+            const { files } = app.decals;
+            const fileName = `${files.length === 1 ? files[0].name.replace(/\.glb$/i, "") : "decals"}_livery.zip`;
             const url = URL.createObjectURL(zip.finish());
             downloadDataURL(fileName, url);
             setTimeout(() => URL.revokeObjectURL(url), 60000);

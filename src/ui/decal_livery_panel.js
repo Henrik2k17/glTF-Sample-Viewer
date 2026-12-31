@@ -5,28 +5,28 @@ const NewColors = ["#c8102e", "#0b2f6b", "#f2a900", "#1f7a3d", "#111111", "#8a8d
 
 export const DecalLiveryPanel = {
     props: {
-        // undefined without an imported file, else { file, parts: { index, name, target, tag, areas:
-        // { key, material, color, triangles, tiles: keys, isCut }[], problem, warning }[], tiles: { key,
-        // udim, name, texture }[], removed, materials: { id, name, color: "#rrggbb", textures: tile key
+        // undefined before the first import, else { files: { name, count: of parts }[], parts: { key,
+        // file, name, target, tag, areas: { key, material, color, triangles, tiles: keys, isCut }[],
+        // problem, warning }[], tiles: { key, udim, name, texture }[], removed, materials: { id, name, color: "#rrggbb", textures: tile key
         // -> File }[], assigned: area key -> material ID (areas without one aren't used), lift: mm }
         decals: { type: Object, default: undefined },
         base: { type: String, default: undefined }, // title of the base livery
         busy: Boolean,
         status: { type: String, default: "" }
     },
-    emits: ["import", "change", "textures", "preview", "export"],
+    emits: ["import", "remove", "change", "textures", "preview", "export"],
     data() {
         return {
             filter: "",
             show: "all", // or "cut", "unused", a material's ID
-            opened: {} // color of a group -> whether its parts are listed
+            opened: {} // key of a group -> whether its parts are listed
         };
     },
     computed: {
         areas() {
             return this.decals.parts.flatMap(({ areas, ...part }) => areas.map((area) => ({ ...part, ...area })));
         },
-        /** The areas that pass the filters by color of the mask, the brightest first. */
+        /** The areas that pass the filters by file and color of the mask, the brightest first. */
         groups() {
             const filter = this.filter.trim().toLowerCase();
             const isShown = {
@@ -35,24 +35,27 @@ export const DecalLiveryPanel = {
                 unused: ({ key }) => this.decals.assigned[key] === undefined
             };
             const matches = isShown[this.show] ?? (({ key }) => this.decals.assigned[key] === this.show);
-            const groups = new Map();
+            const groups = new Map(); // file -> color -> areas
             for (const area of this.areas.filter((one) => matches(one) && one.name.toLowerCase().includes(filter))) {
                 const color = area.color ?? "#ffffff";
-                groups.set(color, [...(groups.get(color) ?? []), area]);
+                const byColor = groups.get(area.file) ?? groups.set(area.file, new Map()).get(area.file);
+                byColor.set(color, [...(byColor.get(color) ?? []), area]);
             }
-            return [...groups]
-                .sort(([a], [b]) => (a < b ? 1 : -1))
-                .map(([color, areas]) => {
+            return [...groups].flatMap(([file, byColor]) =>
+                [...byColor].sort(([a], [b]) => (a < b ? 1 : -1)).map(([color, areas], index) => {
                     const usable = areas.filter(({ problem }) => problem === undefined);
                     const ids = new Set(usable.map(({ key }) => this.decals.assigned[key] ?? ""));
                     return {
+                        key: `${file}/${color}`,
+                        file: index === 0 && this.decals.files.length > 1 ? file : undefined, // its heading
                         color,
                         name: color === "#ffffff" ? "White or not cut" : color.substring(1).toUpperCase(),
                         areas,
                         usable,
                         assigned: ids.size > 1 ? "mixed" : [...ids][0]
                     };
-                });
+                })
+            );
         },
         usedCount() {
             return Object.keys(this.decals.assigned).length;
@@ -98,8 +101,8 @@ export const DecalLiveryPanel = {
             }
             this.$emit("change", { assigned });
         },
-        isOpen({ color }) {
-            return this.opened[color] ?? (this.groups.length === 1 || this.filter.trim() !== "");
+        isOpen({ key }) {
+            return this.opened[key] ?? (this.groups.length === 1 || this.filter.trim() !== "");
         },
         colorOf(id) {
             return this.materialById.get(id)?.color;
@@ -157,11 +160,18 @@ export const DecalLiveryPanel = {
         Turns parts cut out of the Substance Painter export into decal models of a livery. They hang on the same nodes as their originals, so they move with doors and flaps.
     </p>
     <label class="liveryField">
-        <span>Decal mesh (.glb)</span>
-        <input type="file" accept=".glb" v-bind:disabled="busy" v-on:change="choose($event, ([file]) => $emit('import', file))">
+        <span>Decal meshes (.glb)</span>
+        <input type="file" accept=".glb" multiple title="Choose one or several; more can be added later" v-bind:disabled="busy" v-on:change="choose($event, (files) => $emit('import', files))">
     </label>
 
-    <template v-if="decals">
+    <template v-if="decals?.files.length > 0">
+        <div v-for="file in decals.files" v-bind:key="file.name" class="textureFolderRow">
+            <span class="decalText"><span class="decalName">{{ file.name }}</span></span>
+            <span class="decalCount">{{ file.count }} {{ file.count === 1 ? "part" : "parts" }}</span>
+            <button class="button is-small textureFolderBtn" title="Remove" v-bind:aria-label="'Remove ' + file.name"
+                v-bind:disabled="busy" v-on:click="$emit('remove', file.name)">&#10005;</button>
+        </div>
+        <p class="textureFoldersInfo">More files are added to these. A file with the same name replaces the old one, and its materials stay.</p>
         <div class="modelExport">
             <label class="label">Materials</label>
             <p class="textureFoldersInfo">At first one per color of the cut masks. A material is a color, or painted .png textures; the color is used wherever there is no texture.</p>
@@ -204,7 +214,7 @@ export const DecalLiveryPanel = {
         </div>
 
         <div class="modelExport">
-            <label class="label">Parts of {{ decals.file }}</label>
+            <label class="label">Parts</label>
             <p class="textureFoldersInfo">
                 Choose a material for all areas under a color of the mask, or open the color to choose one per part.
                 {{ usedCount }} of {{ areas.length }} areas are used; those that weren't cut are not at first.
@@ -220,9 +230,10 @@ export const DecalLiveryPanel = {
                 </select></span>
             </div>
             <div class="painterList decalList">
-                <template v-for="group in groups" v-bind:key="group.color">
+                <template v-for="group in groups" v-bind:key="group.key">
+                    <p class="decalFileName" v-if="group.file">{{ group.file }}</p>
                     <div class="decalGroup">
-                        <button class="decalToggle" v-bind:aria-expanded="isOpen(group)" v-on:click="opened[group.color] = !isOpen(group)">
+                        <button class="decalToggle" v-bind:aria-expanded="isOpen(group)" v-on:click="opened[group.key] = !isOpen(group)">
                             <span class="decalSwatch" v-bind:style="{ background: group.color }"></span>
                             <span class="decalName">{{ group.name }}</span>
                             <span class="decalCount">{{ group.areas.length }}</span>
