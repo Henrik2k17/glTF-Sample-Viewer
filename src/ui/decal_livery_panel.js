@@ -10,7 +10,7 @@ const NewColors = ["#c8102e", "#0b2f6b", "#f2a900", "#1f7a3d", "#111111", "#8a8d
 export const DecalLiveryPanel = {
     components: { MaterialEditor },
     props: {
-        // undefined before the first import, else { files: { name, count: of parts }[], parts: { key,
+        // undefined before the first import, else { files: { name, count: of parts, lods: numbers of the lower ones, lodProblems }[], parts: { key,
         // file, name, target, tag, areas: { key, material, color, triangles, tiles: keys, isCut, sheet }[],
         // problem, warning }[], tiles: { key, udim, name, texture }[], removed, materials: { id, name, color: "#rrggbb", textures: tile key
         // -> File, for ready-made decals also sheet, model, original, files }[], assigned: area key -> material ID (areas without one aren't used), lift: mm }
@@ -227,12 +227,17 @@ export const DecalLiveryPanel = {
     </p>
     <label class="liveryField">
         <span>Decal meshes (.glb)</span>
-        <input type="file" accept=".glb" multiple title="Choose one or several; more can be added later" v-bind:disabled="busy" v-on:change="choose($event, (files) => $emit('import', files))">
+        <input type="file" accept=".glb" multiple title="Choose one or several, with their _LOD1.glb, _LOD2.glb, …; more can be added later" v-bind:disabled="busy" v-on:change="choose($event, (files) => $emit('import', files))">
     </label>
 
     <template v-if="decals?.files.length > 0">
         <div v-for="file in decals.files" v-bind:key="file.name" class="textureFolderRow">
-            <span class="decalText"><span class="decalName">{{ file.name }}</span></span>
+            <span class="decalText">
+                <span class="decalName">{{ file.name }}</span>
+                <span class="painterTexture" v-if="file.lods.length > 0">With LOD {{ file.lods.join(", ") }}</span>
+                <span class="painterTexture" v-else title="Paint made from LOD 0 can disappear in the surface of the lower LODs. Choose the _LOD1.glb, _LOD2.glb, … files that Baker writes next to this one together with it.">Used for all LODs</span>
+                <span class="painterWarning" v-if="file.lodProblems.length > 0" v-bind:title="file.lodProblems.join('\\n')">{{ file.lodProblems.length }} {{ file.lodProblems.length === 1 ? "part" : "parts" }} of the LODs can't be used</span>
+            </span>
             <span class="decalCount">{{ file.count }} {{ file.count === 1 ? "part" : "parts" }}</span>
             <button class="button is-small textureFolderBtn" title="Remove" v-bind:aria-label="'Remove ' + file.name"
                 v-bind:disabled="busy" v-on:click="$emit('remove', file.name)">&#10005;</button>

@@ -86,6 +86,16 @@ The plugin gives them their own shader (*Shader Settings*):
 GLBs exported before the blend factors were added show normal-only decals with their color: export
 them again.
 
+## LODs for Baker
+
+With *With LODs for Baker* ticked, the export asks for a folder and also writes the lower LODs of the
+parts you export, as *X_LOD1.glb*, *X_LOD2.glb*, ... next to *X.glb*. Painter doesn't need them: Baker cuts
+them like *X.glb*, because paint made from LOD 0 can disappear in the slightly different surface of the
+other LODs. They have the same materials, UDIMs and texture names, but empty textures.
+
+On the Decal Livery tab, select *X_cut.glb* together with its *X_cut_LOD1.glb*, ... files. Parts and materials
+are listed for LOD 0 only and apply to all LODs. The livery then gets a model per LOD.
+
 ## What is exported
 
 | Painter channel | From |

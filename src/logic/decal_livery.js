@@ -9,13 +9,17 @@
 // The glTFs are written like the package builder compiles them (the builder takes compiled ones
 // as they are), because the parts are added to the models the base livery already has.
 //
+// The aircraft's surface is a slightly different one in each LOD, so decals made from LOD 0
+// disappear in the others. The cut tool writes X_LOD<n>.glb next to X.glb for them (see its
+// docs/lod-files.md). The tab shows LOD 0; the others get the same materials and a glTF per LOD.
+//
 // Ready-made decals (a .glb with "decals" in its name, or objects named X_decals like the Decal
 // Placer of the projection tool writes them) come with a picture, the sheet. Each of their
 // materials becomes an MSFS decal material with the picture, which can be edited like in 3ds Max.
 
 import { CompiledModel, localMatrix, multiplyMatrices } from "./msfs_compiled_writer.js";
 import { readMaterial, writeMaterial } from "./msfs_material_model.js";
-import { normalizePath } from "./msfs_package.js";
+import { lodGltfs, normalizePath } from "./msfs_package.js";
 import { materialTextureSlots, sourceTextureXml } from "./msfs_texture_xml.js";
 
 const NamePrefix = "LIV_";
@@ -26,6 +30,7 @@ const BinaryChunk = 0x004e4942;
 const Triangles = 4;
 const DecalFile = /decals/i;
 const DecalNode = /_decals(\.\d+)?$/i; // .001: added by Blender
+const LodFile = /_LOD([1-9])(\.glb)$/i;
 const Identity = localMatrix({});
 
 const uniqueId = (object) => object?.extensions?.ASOBO_unique_id?.id;
@@ -123,10 +128,12 @@ function parentsOf(nodes) {
  * What the loaded preset offers for decals.
  * @param {object[]} nodes of the assembled glTF, see assemblePreset
  * @param {Map<string, object>} items its entries by ID
- * @returns {{parts: object[], names: Set<string>, modelXml: Map<string, string>}}
+ * @returns {{parts: object[], names: Set<string>, modelXml: Map<string, string>, items: object[],
+ *   describeTags: (item: object) => object}}
  *   parts: nodes with a mesh, without those of the livery: { name, path: glTF file, index: in that
  *   file, world: matrix at rest, tags: where a livery model is merged into it, sharedTags: those
- *   other entries have too }; names: all names and unique IDs; modelXml: tag -> model XML
+ *   other entries have too }; names: all names and unique IDs; modelXml: tag -> model XML;
+ *   describeTags: an entry's { tags, sharedTags }
  */
 function aircraftParts(nodes, items) {
     // A livery has models for the tags of attachments and for the exterior and interior model
@@ -138,6 +145,11 @@ function aircraftParts(nodes, items) {
             hostsOfTag.set(tag.toLowerCase(), [...(hostsOfTag.get(tag.toLowerCase()) ?? []), item]);
         }
     }
+
+    const describeTags = (item) => {
+        const tags = tagsOf(item);
+        return { tags, sharedTags: tags.filter((tag) => hostsOfTag.get(tag.toLowerCase())?.length > 1) };
+    };
 
     const worldOf = worldMatrices(nodes);
     const parts = [];
@@ -151,15 +163,34 @@ function aircraftParts(nodes, items) {
         if (node.mesh === undefined || path === undefined || /\/liveries\//i.test(path)) {
             return;
         }
-        const tags = tagsOf(items.get(item));
-        const sharedTags = tags.filter((tag) => hostsOfTag.get(tag.toLowerCase())?.length > 1);
-        parts.push({ name: node.name, path, index: sourceIndex, world: worldOf(index), tags, sharedTags });
+        const tags = describeTags(items.get(item));
+        parts.push({ name: node.name, path, index: sourceIndex, world: worldOf(index), ...tags });
     });
     return {
         parts,
         names,
+        items: [...items.values()],
+        describeTags,
         modelXml: new Map([...hostsOfTag].map(([tag, [host]]) => [tag, host.path]))
     };
+}
+
+/**
+ * Like the parts of aircraftParts, for a lower LOD, which isn't loaded: the nodes a .glb was
+ * exported from.
+ */
+function lodParts({ json }, lod, { items, describeTags }, files) {
+    const itemOf = new Map(
+        items.flatMap((item) => lodGltfs(files, item, lod).map((path) => [path.toLowerCase(), item]))
+    );
+    const worldOf = worldMatrices(json.nodes ?? []);
+    return (json.nodes ?? []).flatMap((node, index) => {
+        const { path, index: sourceIndex } = node.extras?.msfsSource ?? {};
+        const item = itemOf.get(path?.toLowerCase());
+        return item === undefined
+            ? []
+            : [{ name: node.name, path, index: sourceIndex, world: worldOf(index), ...describeTags(item) }];
+    });
 }
 
 /** How far two transforms are apart: the largest difference of their matrices. */
@@ -218,26 +249,37 @@ function findHost({ nodes }, parents, index, byName) {
 /**
  * Where a decal has to hang so that it moves like the original.
  * @param {object} json the glTF file of the original
- * @returns {{target?: string, transform: object, problem?: string}} target: unique ID of the
- *   parent, undefined at the top of the model
+ * @returns {{target?: string, transform: object}} target: unique ID of the parent, or of the next
+ *   one above that has an ID: the sim merges by them. Undefined at the top of the model.
  */
 function placeOf(json, index) {
-    const node = json.nodes[index];
-    const parent = json.nodes.find(({ children }) => children?.includes(index));
-    const scene = json.scenes?.find(({ nodes }) => nodes?.includes(index));
-    const { translation, rotation, scale, matrix } = node;
-    const place = { target: uniqueId(parent ?? scene), transform: { translation, rotation, scale, matrix } };
-    if (parent !== undefined && place.target === undefined) {
-        place.problem = `Its parent ${parent.name} has no unique ID, so the simulator can't attach anything to it.`;
+    const { translation, rotation, scale, matrix } = json.nodes[index];
+    let transform = { translation, rotation, scale, matrix };
+    const parentOf = (child) => json.nodes.findIndex(({ children }) => children?.includes(child));
+    let top = index;
+    for (let parent = parentOf(index); parent >= 0; parent = parentOf(parent)) {
+        const target = uniqueId(json.nodes[parent]);
+        if (target !== undefined) {
+            return { target, transform };
+        }
+        transform = { matrix: multiplyMatrices(localMatrix(json.nodes[parent]), localMatrix(transform)) };
+        top = parent;
     }
-    return place;
+    return { target: uniqueId(json.scenes?.find(({ nodes }) => nodes?.includes(top))), transform };
+}
+
+/** The file of LOD 0 and the LOD of a .glb: "X_LOD2.glb" -> { file: "X.glb", lod: 2 }. */
+function splitLod(name) {
+    const lod = Number(LodFile.exec(name)?.[1] ?? 0);
+    return { file: lod === 0 ? name : name.replace(LodFile, "$2"), lod };
 }
 
 /**
  * Finds the original of each part of a .glb.
- * @param {string} file name of the .glb, tells the parts of several files apart
+ * @param {string} file name of the .glb of LOD 0, tells the parts of several files apart
+ * @param {number} lod the LOD this one is for; the lower ones have no sheets
  * @param {ArrayBuffer} data the .glb
- * @param {object[]} originals see aircraftParts
+ * @param {object} aircraft see aircraftParts
  * @param {PackageFiles} files of the aircraft
  * @returns {Promise<object>} { file, parts, tiles, sheets, removed }
  *   parts: { key, file, glb, index: node in the .glb, name, triangles, areas, target, tags, transform, world,
@@ -250,7 +292,7 @@ function placeOf(json, index) {
  *   ready-made decals: { key, name, color: linear RGBA, picture: File }; removed: number of parts the
  *   cut left nothing of
  */
-async function importDecals(file, data, originals, files) {
+async function importDecals(file, lod, data, aircraft, files) {
     const sources = new Map(); // glTF path -> its JSON
     const readSource = (path) => {
         if (!sources.has(path)) {
@@ -260,6 +302,7 @@ async function importDecals(file, data, originals, files) {
     };
     const glb = readGlb(data);
     const { json } = glb;
+    const originals = lod === 0 ? aircraft.parts : lodParts(glb, lod, aircraft, files);
     const byName = new Map();
     for (const node of originals) {
         byName.set(node.name, [...(byName.get(node.name) ?? []), node]);
@@ -281,7 +324,7 @@ async function importDecals(file, data, originals, files) {
         }
         const mesh = json.meshes[node.mesh];
         const part = {
-            key: `${file}/${index}`,
+            key: lod === 0 ? `${file}/${index}` : `${file} LOD ${lod}/${index}`,
             file,
             glb,
             index,
@@ -308,8 +351,7 @@ async function importDecals(file, data, originals, files) {
             // a tag only this part of the aircraft has, if there is one
             tags: [...original.tags].sort(
                 (a, b) => original.sharedTags.includes(a) - original.sharedTags.includes(b)
-            ),
-            problem: place.problem
+            )
         });
         if (sourceNode.skin !== undefined) {
             part.problem = "It bends with a skeleton, which isn't supported yet.";
@@ -334,6 +376,9 @@ async function importDecals(file, data, originals, files) {
     areas.filter(({ color }) => color !== undefined).forEach(({ material }) => cutMaterials.add(material));
     for (const { areas: own, problem } of parts) {
         own.forEach((area) => (area.isCut = problem === undefined && cutMaterials.has(area.material)));
+    }
+    if (lod > 0) {
+        return { file, lod, parts };
     }
     const sheets = await readSheets(file, glb, new Set(sheetAreas.map(({ index }) => index)));
     for (const area of sheetAreas) {
@@ -391,8 +436,10 @@ async function toPng(blob) {
 
 /**
  * The content of several imported files, which are made into the same livery.
- * @param {object[]} imported see importDecals
- * @returns {{parts: object[], tiles: object[], sheets: object[], removed: number}}
+ * @param {object[]} imported see importDecals, each with lods: Map of LOD -> what importDecals has
+ *   for it, empty if the file is for all LODs
+ * @returns {{parts: object[], tiles: object[], sheets: object[], removed: number, lods:
+ *   Map<string, Map<number, object[]>>}} lods: file -> LOD -> parts, for those with LODs
  */
 function combineDecals(imported) {
     const tiles = new Map(imported.flatMap((one) => one.tiles).map((tile) => [tile.key, tile]));
@@ -402,8 +449,70 @@ function combineDecals(imported) {
             (a, b) => a.material.localeCompare(b.material) || (a.udim ?? 0) - (b.udim ?? 0)
         ),
         sheets: imported.flatMap(({ sheets }) => sheets),
-        removed: imported.reduce((sum, { removed }) => sum + removed, 0)
+        removed: imported.reduce((sum, { removed }) => sum + removed, 0),
+        lods: new Map(
+            imported
+                .filter(({ lods }) => lods.size > 0)
+                .map(({ file, lods }) => [file, new Map([...lods].map(([lod, { parts }]) => [lod, parts]))])
+        )
     };
+}
+
+/** Bounds of an area in the scene: minimum and maximum. */
+function areaBounds({ glb: { json }, index, world }, area) {
+    const low = [Infinity, Infinity, Infinity];
+    const high = [-Infinity, -Infinity, -Infinity];
+    for (const { material = -1, attributes } of json.meshes[json.nodes[index].mesh].primitives) {
+        const { min, max } = json.accessors[attributes.POSITION];
+        for (let corner = 0; material === area.index && min && max && corner < 8; corner++) {
+            const local = min.map((value, axis) => ((corner >> axis) & 1 ? max[axis] : value));
+            for (let axis = 0; axis < 3; axis++) {
+                const value = local.reduce((sum, v, k) => sum + world[k * 4 + axis] * v, world[12 + axis]);
+                low[axis] = Math.min(low[axis], value);
+                high[axis] = Math.max(high[axis], value);
+            }
+        }
+    }
+    return [...low, ...high];
+}
+
+/**
+ * The materials for the areas of the lower LODs, which the tab doesn't show: those of the areas of
+ * LOD 0 with the same material of the .glb. If these differ, the one of the part with the same
+ * name counts, or else of the one in the same place, as parts can have other names in other LODs.
+ * @param {object} decals see combineDecals
+ * @param {Object<string, number>} assigned see assignMaterials
+ * @returns {Object<string, number>} the same for the areas of the lower LODs
+ */
+function assignLods({ parts, lods }, assigned) {
+    const result = {};
+    const materialOf = ({ material, color }) => `${material}/${color}`;
+    for (const [file, byLod] of lods) {
+        const known = new Map(); // material -> areas of LOD 0
+        for (const part of parts.filter((one) => one.file === file && one.problem === undefined)) {
+            for (const area of part.areas) {
+                const key = materialOf(area);
+                known.set(key, [...(known.get(key) ?? []), { part, area, id: assigned[area.key] }]);
+            }
+        }
+        for (const part of [...byLod.values()].flat().filter(({ problem }) => problem === undefined)) {
+            for (const area of part.areas) {
+                let candidates = known.get(materialOf(area)) ?? [];
+                if (new Set(candidates.map(({ id }) => id)).size > 1) {
+                    const sameName = candidates.filter((one) => one.part.name === part.name);
+                    candidates = sameName.length > 0 ? sameName : candidates;
+                    const bounds = areaBounds(part, area);
+                    const distance = (one) =>
+                        (one.distance ??= Math.hypot(...areaBounds(one.part, one.area).map((value, i) => value - bounds[i])));
+                    candidates = candidates.map((one) => ({ ...one })).sort((a, b) => distance(a) - distance(b));
+                }
+                if (candidates[0]?.id !== undefined) {
+                    result[area.key] = candidates[0].id;
+                }
+            }
+        }
+    }
+    return result;
 }
 
 function sourceTriangles(json, node) {
@@ -811,6 +920,78 @@ const modelFilesOf = (xml) => [
     ).values()
 ];
 
+/** A compiled glTF of the base livery. */
+async function openGltf(files, path) {
+    try {
+        const json = JSON.parse(await files.text(path));
+        const buffer = await files.read(`${folderOf(path)}/${decodeURIComponent(json.buffers[0].uri)}`);
+        return new CompiledModel(json, new Uint8Array(await buffer.arrayBuffer()));
+    } catch (error) {
+        throw new Error(`${path} of the base livery can't be extended: ${error.message}.`);
+    }
+}
+
+/** How many LODs the aircraft's model XML of a tag has. */
+async function countLods(files, modelXml) {
+    const xml = modelXml && files.has(modelXml) ? await files.text(modelXml) : "";
+    return Math.max(1, (xml.match(/<LOD\s/gi) ?? []).length);
+}
+
+const EmptyLivery = ['<?xml version="1.0" encoding="utf-8"?>', "<ModelInfo>", "\t<LODS>", "\t</LODS>", "</ModelInfo>", ""];
+
+/**
+ * Like openModel, with a glTF of its own for each LOD. One that the base livery has for several
+ * LODs is repeated.
+ * @param {number} count how many LODs are needed at least
+ * @returns {Promise<{gltfs: Map<string, CompiledModel>, xml: [string, string], lodOf: Map<string, number>}>}
+ */
+async function openLodModels(files, base, tag, count) {
+    const folder = `model.${tag}`;
+    const root = `${base?.folder}/${folder}`;
+    const hasBase = base !== undefined && files.hasFolder(root);
+    const xmlPath = hasBase ? files.resolve(`${root}/livery.xml`) : undefined;
+    const xml = xmlPath === undefined ? EmptyLivery.join("\r\n") : await files.text(xmlPath);
+    const entries = [...xml.matchAll(/<LOD\s[^>]*>/gi)].map(([entry]) => ({
+        file: /ModelFile\s*=\s*"([^"]+)"/i.exec(entry)?.[1],
+        minSize: /minSize\s*=\s*"([^"]+)"/i.exec(entry)?.[1]
+    }));
+    if (hasBase && xmlPath === undefined) {
+        // Without the XML the names tell the LOD
+        for (const name of files.list(root).map(baseName)) {
+            const lod = /^livery_lod(\d+)\.gltf$/i.exec(name)?.[1];
+            if (lod !== undefined) {
+                entries[Number(lod)] = { file: name };
+            }
+        }
+    }
+    const first = [...entries].find((entry) => entry?.file)?.file ?? "Livery_LOD00.gltf";
+    const numbered = (lod) => `${first.replace(/\.gltf$/i, "").replace(/_?LOD_?\d+$/i, "")}_LOD${String(lod).padStart(2, "0")}`;
+    const isOwn = (file) => entries.filter((entry) => entry?.file?.toLowerCase() === file.toLowerCase()).length === 1;
+
+    const names = new Set();
+    const gltfs = new Map();
+    const lodOf = new Map();
+    const lines = [];
+    for (let lod = 0; lod < Math.max(count, entries.length); lod++) {
+        const { file, minSize = `${lod + 1}` } = entries[lod] ?? {};
+        let name = file !== undefined && isOwn(file) ? file.replace(/\.gltf$/i, "") : numbered(lod);
+        while (names.has(name.toLowerCase())) {
+            name += "_2";
+        }
+        names.add(name.toLowerCase());
+        const source = file === undefined ? undefined : files.resolve(`${root}/${file}`);
+        const model = source === undefined ? CompiledModel.create("") : await openGltf(files, source);
+        model.json.buffers[0].uri = `${encodeURIComponent(baseName(name))}.bin`;
+        const path = `${folder}/${name}.gltf`;
+        gltfs.set(path, model);
+        lodOf.set(path, lod);
+        lines.push(`\t\t<LOD minSize="${minSize}" ModelFile="${name}.gltf"/>`);
+    }
+    const list = ["<LODS>", ...lines, "\t</LODS>"].join(xml.includes("\r\n") ? "\r\n" : "\n");
+    const xmlName = xmlPath === undefined ? "livery.xml" : baseName(xmlPath);
+    return { gltfs, lodOf, xml: [`${folder}/${xmlName}`, xml.replace(/<LODS\b[^>]*>[\s\S]*?<\/LODS>/i, () => list)] };
+}
+
 /**
  * The model of a tag the parts are added to: that of the base livery, or a new one with as many
  * LODs as the aircraft's: the sim merges them one by one.
@@ -832,26 +1013,15 @@ async function openModel(files, base, tag, modelXml) {
             if (path === undefined) {
                 continue; // listed, but missing: nothing to keep
             }
-            try {
-                const json = JSON.parse(await files.text(path));
-                const buffer = await files.read(`${folderOf(path)}/${decodeURIComponent(json.buffers[0].uri)}`);
-                gltfs.set(
-                    path.substring(normalizePath(base.folder).length + 1),
-                    new CompiledModel(json, new Uint8Array(await buffer.arrayBuffer()))
-                );
-            } catch (error) {
-                throw new Error(`${path} of the base livery can't be extended: ${error.message}.`);
-            }
+            gltfs.set(path.substring(normalizePath(base.folder).length + 1), await openGltf(files, path));
         }
         if (gltfs.size > 0) {
             return { gltfs, xml: xml && [`${folder}/livery.xml`, xml] };
         }
     }
     const name = "Livery_LOD00";
-    const aircraftXml = modelXml && files.has(modelXml) ? await files.text(modelXml) : "";
-    const lodCount = (aircraftXml.match(/<LOD\s/gi) ?? []).length;
     const lods = Array.from(
-        { length: Math.max(1, lodCount) },
+        { length: await countLods(files, modelXml) },
         () => `\t\t<LOD minSize="0" ModelFile="${name}.gltf"/>`
     );
     const lines = ['<?xml version="1.0" encoding="utf-8"?>', "<ModelInfo>", "\t<LODS>", ...lods, "\t</LODS>"];
@@ -872,19 +1042,30 @@ async function openModel(files, base, tag, modelXml) {
  * @param {PackageFiles} options.files of the aircraft
  * @param {object} options.aircraft see aircraftParts
  * @param {object} [options.base] base livery, whose models are kept
- * @returns {Promise<{contents: Map<string, Blob | string>, names: Map<string, string>, added:
- *   object[]}>} contents: path in the livery -> content; names: part.key -> new name; added: the new
+ * @returns {Promise<{contents: Map<string, Blob | string>, names: Map<string, string>, lodCount:
+ *   number, added: object[]}>} contents: path in the livery -> content; names: part.key -> new name,
+ *   of the parts of LOD 0; lodCount: how many LODs have parts of their own; added: the new
  *   materials of the glTFs: { id: see assignMaterials, path: of the glTF, index: in it }
  */
 async function buildDecalModels(decals, options) {
-    const { parts, tiles } = decals;
-    const { materials, assigned, lift, files, aircraft, base } = options;
+    const { parts, tiles, lods } = decals;
+    const { materials, lift, files, aircraft, base } = options;
+    const assigned = { ...options.assigned, ...assignLods(decals, options.assigned) };
     const materialOf = (area) => materials.find(({ id }) => id === assigned[area]);
-    const chosen = parts.filter(
-        ({ problem, areas }) => problem === undefined && areas.some(({ key }) => materialOf(key) !== undefined)
-    );
+    const isChosen = ({ problem, areas }) =>
+        problem === undefined && areas.some(({ key }) => materialOf(key) !== undefined);
+    const chosen = parts.filter(isChosen);
     if (chosen.length === 0) {
         throw new Error("No part has a material.");
+    }
+    // The parts and the LOD they are for; those of a file without LODs are for all of them
+    const placed = chosen
+        .map((part) => ({ part, lod: lods.has(part.file) ? 0 : undefined }))
+        .sort((a, b) => (a.lod === undefined ? 0 : 1) - (b.lod === undefined ? 0 : 1));
+    for (const byLod of lods.values()) {
+        for (const [lod, own] of byLod) {
+            placed.push(...own.filter(isChosen).map((part) => ({ part, lod })));
+        }
     }
 
     // Open all models first: their names are taken too
@@ -893,8 +1074,17 @@ async function buildDecalModels(decals, options) {
     // A part goes into the model the base livery has for one of its tags, if any
     const tagOf = ({ tags }) =>
         tags.find((tag) => base !== undefined && files.hasFolder(`${base.folder}/model.${tag}`)) ?? tags[0];
-    for (const tag of new Set(chosen.map(tagOf))) {
-        const model = await openModel(files, base, tag, aircraft.modelXml.get(tag.toLowerCase()));
+    for (const tag of new Set(placed.map(({ part }) => tagOf(part)))) {
+        const modelXml = aircraft.modelXml.get(tag.toLowerCase());
+        const own = placed.filter(({ part }) => tagOf(part) === tag).map(({ lod }) => lod);
+        const counts = own.map((lod) => (lod === undefined ? 0 : lod + 1));
+        const hasLods = Math.max(...counts) > 0;
+        if (hasLods && own.includes(undefined)) {
+            counts.push(await countLods(files, modelXml));
+        }
+        const model = hasLods
+            ? await openLodModels(files, base, tag, Math.max(...counts))
+            : await openModel(files, base, tag, modelXml);
         models.set(tag, model);
         for (const { json } of model.gltfs.values()) {
             json.nodes.forEach((node) => {
@@ -967,9 +1157,15 @@ async function buildDecalModels(decals, options) {
     };
 
     const names = new Map();
-    for (const part of chosen) {
-        const name = newName(part.name, taken);
-        names.set(part.key, name);
+    const takenByLod = new Map(); // a part has the same name in each LOD
+    for (const { part, lod } of placed) {
+        if (lod !== undefined && !takenByLod.has(lod)) {
+            takenByLod.set(lod, new Set(taken));
+        }
+        const name = newName(part.name, takenByLod.get(lod) ?? taken);
+        if (!(lod > 0)) {
+            names.set(part.key, name);
+        }
         const { glb } = part;
         let ranges;
         try {
@@ -997,7 +1193,11 @@ async function buildDecalModels(decals, options) {
         } catch (error) {
             throw new Error(`${part.name}: ${error.message}.`);
         }
-        for (const model of models.get(tagOf(part)).gltfs.values()) {
+        const { gltfs, lodOf } = models.get(tagOf(part));
+        for (const [path, model] of gltfs) {
+            if (lod !== undefined && lodOf.get(path) !== lod) {
+                continue;
+            }
             const node = structuredClone(part.transform);
             node.mesh = model.addMesh(
                 name,
@@ -1018,6 +1218,9 @@ async function buildDecalModels(decals, options) {
             for (const [key, index] of added.get(model.json) ?? []) {
                 addedMaterials.push({ id: Number.parseInt(key), path, index });
             }
+            if (model.json.scenes.length === 0) {
+                model.json.scenes.push({}); // a LOD without paint before one with some
+            }
             const { json, binary } = model.finish();
             contents.set(path, JSON.stringify(json));
             contents.set(`${folderOf(path)}/${decodeURIComponent(json.buffers[0].uri)}`, new Blob([binary]));
@@ -1026,7 +1229,17 @@ async function buildDecalModels(decals, options) {
             contents.set(...xml);
         }
     }
-    return { contents, names, added: addedMaterials };
+    const lodCount = new Set(placed.map(({ lod }) => lod).filter((lod) => lod !== undefined)).size;
+    return { contents, names, lodCount, added: addedMaterials };
 }
 
-export { PreviewFolder, aircraftParts, assignMaterials, assignTextures, buildDecalModels, combineDecals, importDecals };
+export {
+    PreviewFolder,
+    aircraftParts,
+    assignMaterials,
+    assignTextures,
+    buildDecalModels,
+    combineDecals,
+    importDecals,
+    splitLod
+};

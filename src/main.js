@@ -39,6 +39,7 @@ import {
     scanDirectory
 } from "./logic/msfs_package.js";
 import { convertTextures, exportTextures, packageTextures, presetTextures } from "./logic/msfs_texture_export.js";
+import { countLowerLods, exportPainterLods } from "./logic/painter_lods.js";
 import {
     PreviewFolder,
     aircraftParts,
@@ -46,7 +47,8 @@ import {
     assignMaterials,
     buildDecalModels,
     combineDecals,
-    importDecals
+    importDecals,
+    splitLod
 } from "./logic/decal_livery.js";
 import {
     checkLiveryForm,
@@ -2764,6 +2766,7 @@ export default async () => {
         const preset = loadedModelSource?.package && app.packagePresets.find((p) => p.id === app.loadedPackagePreset);
         return preset?.title ?? modelFileName().replace(/\.(gltf|glb)$/i, "");
     }
+    const exportName = () => shownModelName().replace(/[\\/:*?"<>|]+/g, "_");
     /**
      * Downloads a GLB export of what the view shows.
      * @param {string} statusKey app property showing the progress
@@ -2779,7 +2782,7 @@ export default async () => {
             app.warn("Load a model first.");
             return;
         }
-        const baseName = shownModelName().replace(/[\\/:*?"<>|]+/g, "_");
+        const baseName = exportName();
         app.exporting = true;
         app[statusKey] = "Exporting…";
         try {
@@ -2832,6 +2835,10 @@ export default async () => {
             // storage may be blocked
         }
         app.painterStatus = "";
+        app.painterLodCount =
+            loadedModelSource?.package === true && typeof window.showDirectoryPicker === "function"
+                ? countLowerLods(msfsPackage.items)
+                : 0;
         app.painterTexturesAvailable = loadedModelSource?.package === true && app.textureFoldersSupported;
         app.painterDialogOpen = true;
     });
@@ -2846,9 +2853,113 @@ export default async () => {
     });
     app.exportPainterRequested.subscribe(() => {
         const udims = JSON.parse(JSON.stringify(app.painterUdims));
+        if (app.painterWithLods && app.painterLodCount > 0) {
+            exportPainterWithLods(udims);
+            return;
+        }
         exportShownModel("painterStatus", "_Painter", (onProgress) =>
             view.exportPainterGlb(state, { maxTextureSize: app.painterTextureSize, onProgress, udims })
         );
+    });
+
+    const confirmReplace = (message) =>
+        new Promise((resolve) =>
+            app.$buefy.dialog.confirm({
+                message,
+                confirmText: "Replace",
+                type: "is-danger",
+                onConfirm: () => resolve(true),
+                onCancel: () => resolve(false)
+            })
+        );
+    /** X_Painter.glb and X_Painter_LOD<n>.glb in a folder (logic/painter_lods.js). */
+    async function exportPainterWithLods(udims) {
+        if (app.exporting) {
+            return;
+        }
+        const name = `${exportName()}_Painter`;
+        const pathOf = (lod) => (lod === 0 ? `${name}.glb` : `${name}_LOD${lod}.glb`);
+        app.exporting = true;
+        app.painterStatus = "";
+        try {
+            // needs the click's user activation: no await before it
+            const directory = await window.showDirectoryPicker({ id: "msfsPainterExport", mode: "readwrite" });
+            const existing = new Set();
+            for await (const file of directory.keys()) {
+                existing.add(file);
+            }
+            if (
+                existing.has(pathOf(0)) &&
+                !(await confirmReplace(`The folder already has ${pathOf(0)}. Replace it and its LODs?`))
+            ) {
+                return;
+            }
+            const write = async (lod, blob) => {
+                const writable = await (await directory.getFileHandle(pathOf(lod), { create: true })).createWritable();
+                await writable.write(blob);
+                await writable.close();
+            };
+            app.painterStatus = "Exporting…";
+            const lods = exportPainterLods({
+                view,
+                resourceLoader,
+                state,
+                preset: msfsPackage.preset,
+                items: msfsPackage.items,
+                livery: msfsPackage.livery,
+                foldersFirst: app.packageTextureFoldersFirst,
+                udims
+            });
+            // Both begin with what is shown now
+            const { blob, warnings } = await view.exportPainterGlb(state, {
+                maxTextureSize: app.painterTextureSize,
+                udims,
+                onProgress: ({ done, total }) => (app.painterStatus = `Writing textures: ${done} / ${total}`)
+            });
+            app.painterStatus = "Writing the LODs…";
+            const written = [];
+            for await (const { lod, blob: lodBlob } of lods) {
+                await write(lod, lodBlob);
+                written.push(lod);
+                app.painterStatus = `Wrote LOD ${lod}…`;
+            }
+            await write(0, blob); // last: Baker looks for the others when it opens this one
+            const outdated = Array.from({ length: 9 }, (_, i) => i + 1).filter(
+                (lod) => existing.has(pathOf(lod)) && !written.includes(lod)
+            );
+            if (outdated.length > 0) {
+                app.warn(
+                    `${outdated.map(pathOf).join(", ")} in this folder ${outdated.length === 1 ? "is" : "are"} from another export. Delete ${outdated.length === 1 ? "it" : "them"} before you open ${pathOf(0)} in Baker.`,
+                    20000
+                );
+            }
+            app.painterStatus =
+                `Exported ${pathOf(0)} (${(blob.size / 2 ** 20).toFixed(1)} MB) to ${directory.name}` +
+                (written.length > 0 ? ` with LOD ${written.join(", ")}.` : ". The shown parts have no lower LODs.");
+            warnings.forEach((warning) => app.warn(warning));
+        } catch (error) {
+            app.painterStatus = "";
+            if (error?.name !== "AbortError") {
+                console.error(error);
+                app.error(`Export failed: ${error?.message ?? error}`, 10000);
+            }
+        } finally {
+            app.exporting = false;
+        }
+    }
+    const PainterLodsKey = "painterLods";
+    try {
+        app.painterWithLods = window.localStorage.getItem(PainterLodsKey) !== "false";
+    } catch {
+        // storage may be blocked
+    }
+    app.painterLodsChosen.subscribe((withLods) => {
+        app.painterWithLods = withLods;
+        try {
+            window.localStorage.setItem(PainterLodsKey, withLods);
+        } catch {
+            // storage may be blocked
+        }
     });
 
     // Export of the package's compiled textures as .png with their MSFS settings
@@ -2900,15 +3011,7 @@ export default async () => {
                 directory,
                 newFolder,
                 confirmReplace: (count) =>
-                    new Promise((resolve) =>
-                        app.$buefy.dialog.confirm({
-                            message: `The folder already has ${count} of the files to export (.png, .xml). Replace them?`,
-                            confirmText: "Replace",
-                            type: "is-danger",
-                            onConfirm: () => resolve(true),
-                            onCancel: () => resolve(false)
-                        })
-                    ),
+                    confirmReplace(`The folder already has ${count} of the files to export (.png, .xml). Replace them?`),
                 files,
                 paths,
                 usage,
@@ -3114,7 +3217,19 @@ export default async () => {
         decalFiles = imported;
         decalData = combined;
         app.decals = {
-            files: Object.freeze(imported.map(({ file, parts }) => ({ name: file, count: parts.length }))),
+            files: Object.freeze(
+                imported.map(({ file, parts, lods }) => ({
+                    name: file,
+                    count: parts.length,
+                    lods: [...lods.keys()].sort(),
+                    // parts of lower LODs that can't be used, though LOD 0 may have none
+                    lodProblems: [...lods].flatMap(([lod, own]) =>
+                        own.parts
+                            .filter(({ problem }) => problem !== undefined)
+                            .map(({ name, problem }) => `LOD ${lod}, ${name}: ${problem}`)
+                    )
+                }))
+            ),
             parts: Object.freeze(
                 combined.parts.map(({ key, file, name, target, tags, areas, problem, warning }) =>
                     Object.freeze({ key, file, name, target, tag: tags?.[0], areas, problem, warning })
@@ -3130,23 +3245,36 @@ export default async () => {
     app.decalImported.subscribe((files) =>
         runDecalAction("Reading the files…", async () => {
             const { preset, presetFiles, nodes, byId } = msfsPackage;
-            const { parts: originals } = aircraftParts(nodes, byId);
+            const aircraft = aircraftParts(nodes, byId);
             const imported = new Map(decalFiles.map((one) => [one.file, one]));
-            for (const file of files) {
+            // LOD 0 first: the others belong to it
+            const sorted = files
+                .map((content) => ({ content, ...splitLod(content.name) }))
+                .sort((a, b) => a.lod - b.lod);
+            for (const { content: file, file: name, lod } of sorted) {
                 app.decalStatus = `Reading ${file.name}…`;
+                if (lod > 0 && !imported.has(name)) {
+                    throw new Error(`${file.name} is a lower LOD. Choose ${name} together with it.`);
+                }
                 let result;
                 try {
-                    result = await importDecals(file.name, await file.arrayBuffer(), originals, presetFiles);
+                    result = await importDecals(name, lod, await file.arrayBuffer(), aircraft, presetFiles);
                 } catch (error) {
                     throw new Error(`${file.name}: ${error?.message ?? error}`);
                 }
                 if (preset !== msfsPackage.preset) {
                     return "";
                 }
+                if (lod > 0) {
+                    const known = imported.get(name);
+                    imported.set(name, { ...known, lods: new Map([...known.lods, [lod, result]]) });
+                    continue;
+                }
                 if (result.parts.length === 0) {
                     throw new Error(`${file.name} has no parts with triangles.`);
                 }
-                imported.set(file.name, result);
+                // The LODs of an older cut don't fit the new one
+                imported.set(name, { ...result, lods: new Map() });
             }
             setDecalFiles([...imported.values()]);
             return "";
@@ -3224,7 +3352,7 @@ export default async () => {
     });
     app.decalExportRequested.subscribe(() =>
         runDecalAction("Building the models…", async () => {
-            const { contents, names } = await buildDecals(baseLivery());
+            const { contents, names, lodCount } = await buildDecals(baseLivery());
             const zip = new ZipWriter();
             for (const [path, content] of contents) {
                 await zip.add(path, content);
@@ -3234,7 +3362,8 @@ export default async () => {
             const url = URL.createObjectURL(zip.finish());
             downloadDataURL(fileName, url);
             setTimeout(() => URL.revokeObjectURL(url), 60000);
-            return `Saved ${fileName} with ${names.size} parts. Extract it into the livery's folder in PackageSources and build the project.`;
+            const lodNote = lodCount > 1 ? ` and models for ${lodCount} LODs` : "";
+            return `Saved ${fileName} with ${names.size} parts${lodNote}. Extract it into the livery's folder in PackageSources and build the project.`;
         })
     );
     // The preview is a livery of its own with the new models; the rest comes from its base.

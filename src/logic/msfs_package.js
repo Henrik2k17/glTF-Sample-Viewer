@@ -875,7 +875,8 @@ const lodNote = (path) => `LOD 0 isn't in this package, showing ${baseName(path)
 /**
  * The glTFs of the most detailed LOD of a model XML that the package has (<LODS Template="...">
  * plus the LOD's ModelFile and MergeModel entries). Paths relative to the package root.
- * @returns {Promise<{gltfs: string[], attachments: object[], note?: string}>} attachments: the
+ * @returns {Promise<{gltfs: string[], lods: string[][], attachments: object[], note?: string}>}
+ *   lods: the glTFs of each entry of <LODS> that the package has; attachments: the
  *   LOD's <AttachModel>, as { id, node: name of the node it hangs on, path: its model XML };
  *   note: set if it isn't LOD 0
  */
@@ -894,16 +895,18 @@ async function readModelXml(files, xmlPath, depth = 0) {
     const folder = folderOf(xmlPath);
     const lods = elementsByName(doc.documentElement, "lods")[0];
     const gltfs = [];
+    const lodFiles = [];
     const attachments = [];
     let note = undefined;
     if (lods === undefined) {
-        return { gltfs, attachments };
+        return { gltfs, lods: lodFiles, attachments };
     }
     const template = attributeOf(lods, "template");
     if (template && depth < 8) {
         const base = await readModelXml(files, joinPath(folder, template), depth + 1);
         gltfs.push(...base.gltfs);
         attachments.push(...base.attachments);
+        lodFiles.push(...base.lods);
         note = base.note;
     }
     const lodElements = elementsByName(lods, "lod");
@@ -912,14 +915,21 @@ async function readModelXml(files, xmlPath, depth = 0) {
         const modelFile = attributeOf(lod, "modelfile");
         return modelFile ? joinPath(folder, modelFile) : undefined;
     };
+    const gltfsOf = (lod) =>
+        [pathOf(lod), ...elementsByName(lod, "mergemodel").map((merge) => joinPath(folder, merge.textContent.trim()))].filter(
+            (path) => path !== undefined
+        );
+    lodElements.forEach((lod, position) => {
+        const index = Number(attributeOf(lod, "index") ?? position);
+        lodFiles[index] = [...(lodFiles[index] ?? []), ...gltfsOf(lod).filter((path) => files.has(path))];
+    });
     const isMissing = (path) => path !== undefined && !files.has(path);
     const first =
         lod0 !== undefined && isMissing(pathOf(lod0))
             ? (lodElements.find((lod) => files.has(pathOf(lod) ?? "")) ?? lod0)
             : lod0;
     if (first !== undefined) {
-        const wanted = [pathOf(first), ...elementsByName(first, "mergemodel").map((merge) => joinPath(folder, merge.textContent.trim()))];
-        for (const path of wanted.filter((path) => path !== undefined)) {
+        for (const path of gltfsOf(first)) {
             const available = availableLod(files, path);
             gltfs.push(available);
             if (available !== path || first !== lod0) {
@@ -942,7 +952,23 @@ async function readModelXml(files, xmlPath, depth = 0) {
             });
         }
     }
-    return { gltfs, attachments, note };
+    return { gltfs, lods: lodFiles, attachments, note };
+}
+
+/**
+ * The glTFs of an entry of the preset tree for a LOD: those at this position of its model XML's
+ * <LODS>, as the sim pairs the LODs of models it merges. Without a readable XML, by file name.
+ */
+function lodGltfs(files, { gltfs, lods }, lod) {
+    if (lods !== undefined) {
+        return lods[lod] ?? [];
+    }
+    return gltfs
+        .map((path) => {
+            const match = /^(.*lod_?)\d+(\.gltf)$/i.exec(path);
+            return match && [`${lod}`, `0${lod}`].map((digits) => match[1] + digits + match[2]).find((name) => files.has(name));
+        })
+        .filter((path) => path);
 }
 
 /** tag.N values of an attachment.cfg [Tags] section. */
@@ -969,8 +995,9 @@ async function buildPresetTree(preset) {
     // Reads the item's model XML (item.path): its glTFs, and the models attached to it as
     // children (hosts: the XMLs it is attached to itself).
     const readModel = async (item, hosts = []) => {
-        const { gltfs, attachments, note } = await readModelXml(files, item.path);
+        const { gltfs, lods, attachments, note } = await readModelXml(files, item.path);
         item.gltfs = gltfs;
+        item.lods = lods;
         item.note = note;
         const stack = [...hosts, item.path.toLowerCase()];
         for (const { id, node, path } of attachments) {
@@ -1771,9 +1798,10 @@ function pbhToQuaternion([pitch, bank, heading]) {
  *   (model.<tag>) are merged into the attachments with that tag
  * @param {boolean} [foldersFirst] whether the attachments' texture folders come before the paths
  *   in the glTFs. Those can name another variant's textures (the 747-8 freighter: the passenger's).
+ * @param {object} [lower] for a lower LOD, see assembleLod: { lod, placements }
  * @returns {Promise<object>} the merged glTF JSON
  */
-async function assemblePreset(preset, items, progress, livery = undefined, foldersFirst = false) {
+async function assemblePreset(preset, items, progress, livery = undefined, foldersFirst = false, lower = undefined) {
     const files = preset.files;
     const merged = {
         asset: { version: "2.0", generator: "glTF Sample Viewer: MSFS package assembly" },
@@ -1821,7 +1849,7 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
     };
     for (const item of all) {
         item.liveryGltfs = [];
-        if (livery === undefined) {
+        if (livery === undefined || item.leftOut) {
             continue;
         }
         const tags = item.kind === "model" ? [item.model] : item.kind === "attachment" ? item.tags ?? [] : [];
@@ -1832,7 +1860,11 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
             }
             try {
                 if (files.has(`${folder}/livery.xml`)) {
-                    item.liveryGltfs.push(...(await readModelXml(files, `${folder}/livery.xml`)).gltfs);
+                    const model = await readModelXml(files, `${folder}/livery.xml`);
+                    item.liveryGltfs.push(...(lower === undefined ? model.gltfs : lodGltfs(files, model, lower.lod)));
+                } else if (lower !== undefined) {
+                    const names = [`${folder}/Livery_LOD0${lower.lod}.gltf`, `${folder}/Livery_LOD${lower.lod}.gltf`];
+                    item.liveryGltfs.push(...names.filter((path) => files.has(path)).slice(0, 1).map((path) => files.resolve(path)));
                 } else {
                     const lod = [`${folder}/Livery_LOD00.gltf`, `${folder}/Livery_LOD0.gltf`]
                         .map((path) => availableLod(files, path))
@@ -2028,8 +2060,7 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
     // A merge_model has the destination of the attachment or model it merges into.
     const destinations = new Map();
     const destinationOf = (item) => {
-        const host = item.kind === "merge" ? item.parent : item;
-        const key = host?.kind === "attachment" ? host.id : `model ${item.model}`;
+        const key = mergeHost(item);
         if (!destinations.has(key)) {
             destinations.set(key, createDestination());
         }
@@ -2150,6 +2181,17 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
     }
     progress?.(total, total);
 
+    // A lower LOD can lack nodes that parts hang on, so it takes their places from LOD 0
+    if (lower !== undefined) {
+        for (const item of all) {
+            const wrapper = merged.nodes[item.wrapperNode];
+            const { matrix, visible } = lower.placements.get(item.id);
+            ["translation", "rotation", "scale"].forEach((key) => delete wrapper[key]);
+            wrapper.matrix = matrix;
+            wrapper.extensions.KHR_node_visibility.visible = visible;
+        }
+    }
+
     // Pass 2: parent the wrappers. Attach nodes are looked up by name in the target model, in
     // order of appearance (base model, merged models, then the attachments in config order).
     const parents = new Map();
@@ -2169,7 +2211,11 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
         parents.set(child, parent);
     };
     for (const item of all) {
-        if (item.kind === "merge" || (item.kind === "attachment" && item.node === undefined)) {
+        if (lower !== undefined) {
+            if (item.kind !== "model") {
+                setParent(item.wrapperNode, 0);
+            }
+        } else if (item.kind === "merge" || (item.kind === "attachment" && item.node === undefined)) {
             const isInParent = item.nodeInParent || (item.kind === "merge" && item.parent?.kind === "attachment");
             const host = isInParent ? item.parent.wrapperNode : undefined;
             setParent(item.wrapperNode, host ?? modelRoot(item.model));
@@ -2215,7 +2261,7 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
         );
     const incompleteModels = new Set([...new Set(all.map((item) => item.model))].filter(lacksModels));
     for (const item of all) {
-        if (item.kind !== "attachment" || item.node === undefined) {
+        if (item.kind !== "attachment" || item.node === undefined || lower !== undefined) {
             continue;
         }
         const wanted = item.node.toLowerCase();
@@ -2297,6 +2343,32 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
     return merged;
 }
 
+/** What an entry's glTFs are merged into: the attachment, or the common model (exterior, interior). */
+function mergeHost(item) {
+    const host = item.kind === "merge" ? item.parent : item;
+    return host?.kind === "attachment" ? host.id : `model ${item.model}`;
+}
+
+/**
+ * Like assemblePreset, for a lower LOD of the loaded preset.
+ * @param {object[]} items as assemblePreset left them for LOD 0; not changed
+ * @param {object} options
+ * @param {number} options.lod position in the model XMLs' <LODS>
+ * @param {Set<string>} options.wanted IDs of the entries that are needed
+ * @param {Map<string, {matrix: number[], visible: boolean}>} options.placements entry ID -> where
+ *   its node is in the scene and whether it is shown
+ */
+async function assembleLod(preset, items, livery, foldersFirst, { lod, wanted, placements }) {
+    const own = structuredClone(items);
+    const entries = flattenTree(own).map(({ item }) => item);
+    const hosts = new Set(entries.filter(({ id }) => wanted.has(id)).map(mergeHost));
+    for (const item of entries) {
+        item.leftOut = !hosts.has(mergeHost(item));
+        item.gltfs = item.leftOut ? [] : lodGltfs(preset.files, item, lod);
+    }
+    return await assemblePreset(preset, own, undefined, livery, foldersFirst, { lod, placements });
+}
+
 /** Why an assembled preset has no geometry at all, for the user. */
 function noModelsReason({ files, title }, items) {
     const all = flattenTree(items).map(({ item }) => item);
@@ -2340,11 +2412,13 @@ export {
     SourceTexture,
     PackageFiles,
     addLiveries,
+    assembleLod,
     assemblePreset,
     buildPresetTree,
     findLiveries,
     findPresets,
     flattenTree,
+    lodGltfs,
     noModelsReason,
     normalizePath,
     parseCfg,

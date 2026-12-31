@@ -83,6 +83,9 @@ const appCreated = createApp({
             painterTextureSize: 4096,
             painterSummary: undefined, // what the Painter export would contain: { materials, triangles }
             painterStatus: "",
+            painterLodCount: 0, // how many LODs the loaded package has beside LOD 0
+            painterWithLods: true, // write them too
+            painterLodsChosen: new Subject(),
             exporting: false,
             textureExportRequested: new Subject(), // export of the package's textures: "preset" | "package"
             textureExportCancelled: new Subject(),

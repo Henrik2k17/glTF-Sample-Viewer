@@ -15,9 +15,11 @@ export const PainterDialog = {
         exporting: Boolean,
         texturesAvailable: Boolean, // the original textures can be exported too
         texturesRunning: Boolean,
+        lodCount: { type: Number, default: 0 }, // 0: the model has no lower LODs, or they can't be written
+        withLods: Boolean,
         status: { type: String, default: "" }
     },
-    emits: ["update:udims", "update:textureSize", "export", "exportTextures", "cancelTextures", "close"],
+    emits: ["update:withLods", "update:udims", "update:textureSize", "export", "exportTextures", "cancelTextures", "close"],
     data() {
         return { filter: "", selected: [] };
     },
@@ -256,7 +258,11 @@ export const PainterDialog = {
                     <option v-for="size in [4096, 2048, 1024, 512]" v-bind:key="size" v-bind:value="size">{{ size }}</option>
                 </select></span>
             </label>
-            <button class="button is-small is-rounded" v-bind:disabled="exporting || problem !== undefined || materials.length === 0" v-on:click="$emit('export')">Export .glb</button>
+            <label v-if="lodCount > 0" title="Writes the lower LODs of the shown parts next to it as _LOD1.glb, _LOD2.glb, … for Baker, which cuts them like the main file. Asks for a folder.">
+                <input type="checkbox" v-bind:checked="withLods" v-bind:disabled="exporting" v-on:change="$emit('update:withLods', $event.target.checked)">
+                With LODs for Baker
+            </label>
+            <button class="button is-small is-rounded" v-bind:disabled="exporting || problem !== undefined || materials.length === 0" v-on:click="$emit('export')">Export .glb{{ lodCount > 0 && withLods ? "…" : "" }}</button>
         </div>
     </div>
 </div>`

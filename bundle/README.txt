@@ -63,6 +63,9 @@ GOOD TO KNOW
   export the models. A .glb with "decals" in its name that brings its picture, like the Decal Placer
   exports it, gets an MSFS decal material with that picture; edit it on the same tab like in 3ds Max.
   Parts that bend, such as wing skins, aren't supported yet.
+- With "With LODs for Baker" ticked, the Painter export also writes the lower LODs (_LOD1.glb, ...).
+  Baker cuts them too. Import them on the Decal Livery tab together with the main file, so that the
+  paint is also visible from further away.
 - To get a package's own textures as .png with their MSFS settings (.png.xml), use "Export MSFS
   textures" on the viewer's Liveries tab. The menu item of the same name in Painter exports what you
   painted.
