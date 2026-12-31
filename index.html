@@ -193,6 +193,9 @@
                                         <span class="packageSourceName" v-if="packageSource" v-bind:title="packageSource">{{ packageSource }}</span>
                                     </div>
                                     <p class="packageError" v-if="packageError">{{ packageError }}</p>
+                                    <div class="packageSourceRow" v-if="packageConfigsNeeded">
+                                        <button class="button is-small is-rounded is-outlined" v-on:click="packageReadConfigs.next()">Read .cfg files…</button>
+                                    </div>
                                     <b-field label="Filter" v-if="packagePresets.length > packageFilterMinimum">
                                         <input class="input is-small" type="search" placeholder="Object or name, e.g. 737 american"
                                             aria-label="Filter objects and presets" v-model="packagePresetFilter">
@@ -215,16 +218,13 @@
                                             <p class="packageStatus" v-if="hiddenPackagePresetCount > 0">
                                                 {{ hiddenPackagePresetCount }} more not listed, use the filter.
                                             </p>
-                                            <button class="button is-small is-rounded is-outlined" v-bind:disabled="selectedPackagePreset === ''"
-                                                v-on:click="packageLoadPreset.next(selectedPackagePreset)">
-                                                {{ selectedPackagePreset !== '' && selectedPackagePreset === loadedPackagePreset ? 'Reload' : 'Load' }}
-                                            </button>
                                         </div>
                                     </b-field>
-                                    <b-field label="Livery" v-if="loadedPackagePresetIsModular">
+                                    <b-field label="Livery" v-if="selectedPackagePresetIsModular">
                                         <div class="packagePresetRow">
-                                            <b-select v-if="packageLiveries.length > 0" v-bind:model-value="selectedPackageLivery" expanded
-                                                title="Liveries whose required tags this preset has (livery.cfg [Selection]). Reloads the preset."
+                                            <p class="packageStatus" v-if="packageLiveriesPending">Looking for liveries…</p>
+                                            <b-select v-else-if="packageLiveries.length > 0" v-bind:model-value="selectedPackageLivery" expanded
+                                                title="Liveries whose required tags this preset has (livery.cfg [Selection]). Reloads the preset if it is already loaded."
                                                 v-on:update:model-value="packageLiveryChanged.next($event)">
                                                 <optgroup label="Added" v-if="packageLiveries.some((livery) => livery.added)">
                                                     <option v-for="livery in packageLiveries.filter((livery) => livery.added)" v-bind:key="livery.id" v-bind:value="livery.id">
@@ -241,6 +241,12 @@
                                                 v-on:click="packageAddLiveries.next()">Add liveries…</button>
                                         </div>
                                     </b-field>
+                                    <div class="packageLoadRow" v-if="listedPackagePresets.length > 0">
+                                        <button class="button is-small is-rounded is-outlined" v-bind:disabled="selectedPackagePreset === ''"
+                                            v-on:click="packageLoadPreset.next(selectedPackagePreset)">
+                                            {{ selectedPackagePreset !== '' && selectedPackagePreset === loadedPackagePreset ? 'Reload' : 'Load' }}
+                                        </button>
+                                    </div>
                                     <label class="checkbox" v-if="loadedPackagePreset !== ''"
                                         title="Try this if parts show the textures of another variant, e.g. the 747-8 freighter those of the passenger version. Searches the texture folders the package configures before following the paths in the model files. Reloads the model; off again for the next package.">
                                         <input type="checkbox" v-bind:checked="packageTextureFoldersFirst"

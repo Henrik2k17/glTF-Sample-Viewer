@@ -1002,6 +1002,11 @@ input:invalid {
     > :first-child { width: 100%; }
     .select, select { width: 100%; }
 }
+.packageLoadRow {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 0.75em;
+}
 .packageSourceName {
     contain: inline-size;
     flex: 1;

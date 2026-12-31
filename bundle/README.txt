@@ -24,8 +24,10 @@ Documents\Adobe\Adobe Substance 3D Painter\python\plugins.
 1. Double-click "Start viewer.cmd". The viewer opens in your browser. Keep the black window open
    while you use it. Use Chrome or Edge: if another browser opens, copy the address into one of them.
 2. On the Models tab, switch to "MSFS package", choose "Open folder..." and select the package (the
-   folder with layout.json). Choose a preset, press Load, and choose a livery if there are any.
+   folder with layout.json). Choose a preset and, if there are any, a livery, then press Load.
    The last five packages are listed at the top of the tab; Chrome and Edge may ask for access again.
+   If the viewer says that the browser hides .cfg files, click "Read .cfg files..." and choose the same
+   folder again. The viewer keeps a copy, so this is needed once per package (and after updates to it).
    For a single model, drop the folder with its .gltf, .bin and textures onto the view.
 3. Untick the parts you don't want to paint. Fewer parts make Painter faster.
 4. On the Liveries tab, under "Export for Substance Painter", choose "UDIMs and export...". Combine materials into UDIMs
@@ -43,12 +45,12 @@ Documents\Adobe\Adobe Substance 3D Painter\python\plugins.
 
 Choose File > Export MSFS textures..., tick the texture sets you want, choose a resolution for each
 and then a folder. You get PNG files with the original names in the layout MSFS uses: base color,
-COMP, normal and emissive.
+COMP, normal and emissive. To write only one kind, choose ALBD, COMP or NORM under "Textures".
 
 
 GOOD TO KNOW
 
-- To see liveries from other packages, load a preset and choose "Add liveries..." below the livery
+- To see liveries from other packages, choose a preset and then "Add liveries..." below the livery
   list on the Models tab. Pick a livery package, a folder with several of them, or the
   PackageSources folder of a project to see a livery before it is built; pick it again after changing
   its textures. The browser may call it an upload, but the files stay on your PC.

@@ -310,10 +310,12 @@ const appCreated = createApp({
             packageUrl: "",
             packageOpenUrl: new Subject(),
             packageOpenFolder: new Subject(),
+            packageReadConfigs: new Subject(), // opens a folder dialog, see packageConfigsNeeded
             packageOpenRecent: new Subject(), // entry of recentPackages
             packageRemoveRecent: new Subject(), // entry of recentPackages
             recentPackages: [], // see logic/recent_packages.js
             packageLoadPreset: new Subject(),
+            packagePresetSelected: new Subject(), // ID of the preset chosen in the list, "" for none
             packageLiveryChanged: new Subject(),
             packageTextureFoldersFirstChanged: new Subject(),
             packageAddLiveries: new Subject(), // opens a folder dialog
@@ -322,14 +324,16 @@ const appCreated = createApp({
             packageSource: "",
             packageStatus: "",
             packageError: "",
+            packageConfigsNeeded: false, // the browser hides the .cfg files of the picked folder
             packagePresets: [], // { id, title, group: the SimObject, modular }
             packagePresetFilter: "",
             packageFilterMinimum: 20, // no filter for fewer presets
             selectedPackagePreset: "",
             loadedPackagePreset: "", // preset of the shown model
-            // liveries available for the loaded preset ({ id, title, added: from another package });
+            // liveries available for the chosen preset ({ id, title, added: from another package });
             // "none" = without livery
             packageLiveries: [],
+            packageLiveriesPending: false, // still looking for them
             packageLiveryNote: "", // result of adding liveries
             selectedPackageLivery: "",
             // look for textures in the configured folders before the paths in the glTFs
@@ -357,6 +361,9 @@ const appCreated = createApp({
     watch: {
         selectedAnimations: function (newValue) {
             this.selectedAnimationsChanged.next(newValue);
+        },
+        selectedPackagePreset(id) {
+            this.packagePresetSelected.next(id);
         },
         // keep a preset selected that the filter lists
         packagePresetFilter() {
@@ -477,6 +484,9 @@ const appCreated = createApp({
         },
         hiddenPackagePresetCount() {
             return this.selectedPackageGroupPresets.length - this.listedPackagePresets.length;
+        },
+        selectedPackagePresetIsModular() {
+            return this.packagePresets.find(({ id }) => id === this.selectedPackagePreset)?.modular === true;
         },
         loadedPackagePresetIsModular() {
             return this.packagePresets.find(({ id }) => id === this.loadedPackagePreset)?.modular === true;

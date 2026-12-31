@@ -50,6 +50,8 @@ one file per tile and texture.
 Writes PNG files named like the textures the materials came from, in the layout MSFS uses: base color
 (with opacity for transparent materials), COMP (occlusion, roughness, metallic), normal and emissive.
 
+- *Textures* chooses what to write: *ALL*, or only the base color (*ALBD*), *COMP* or normal (*NORM*)
+  textures. Emissive textures are only written with *ALL*. The choice is stored in the project.
 - Only ticked texture sets are exported. The selection is stored in the project.
 - *Same as texture set* gives each file the resolution of its texture set or tile. Any other
   resolution applies to all files of the texture set, including all tiles of a UDIM. The choices are

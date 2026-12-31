@@ -24,7 +24,7 @@ import { buildMsfsAnimationEntries, findAnimationsForNode, getAnimatedTargets, i
 import { summarizeValidation } from "./logic/validation_summary.js";
 import { TextureFolders } from "./logic/texture_folders.js";
 import { BehaviorDefs } from "./logic/behavior_defs.js";
-import { RecentPackages } from "./logic/recent_packages.js";
+import { RecentPackages, copyConfigs, layoutStamp } from "./logic/recent_packages.js";
 import { PerfOverlay } from "./logic/perf_overlay.js";
 import {
     PackageFiles,
@@ -744,11 +744,13 @@ export default async () => {
     recentPackages.restore();
 
     // Lists the presets; one is loaded when the user clicks Load, or right away for a ?preset=
-    // URL parameter (autoLoad). origin: { url } or { handle } to open it again, may be a promise.
+    // URL parameter (autoLoad). origin: { url } or { handle, files } to open it
+    // again (files: with the .cfg files, if they could be read), may be a promise.
     async function openPackages(load, sourceLabel, origin, autoLoad = false) {
         textureExport?.abort(); // its files may be gone
         const generation = ++msfsPackage.loading;
         app.packageError = "";
+        app.packageConfigsNeeded = false;
         app.packageStatus = "Opening package…";
         app.packageSource = sourceLabel;
         app.packagePresets = [];
@@ -756,7 +758,10 @@ export default async () => {
         app.selectedPackagePreset = "";
         app.loadedPackagePreset = "";
         app.packageLiveries = [];
+        app.packageLiveriesPending = false;
         app.packageLiveryNote = "";
+        msfsPackage.prepared = undefined;
+        msfsPackage.loadingPreset = undefined;
         app.selectedPackageLivery = "";
         app.packageTextureFoldersFirst = false;
         app.liveryDialogOpen = false;
@@ -787,8 +792,10 @@ export default async () => {
                 );
                 if (msfsPackage.cfgBlocked) {
                     app.packageError =
-                        `The browser doesn't let the viewer read the .cfg files in ${sourceLabel} (picked folders hide them). ` +
-                        "Drop the folder onto the view instead, or open the package by URL.";
+                        `The browser hides the .cfg files in ${sourceLabel}. Drop the folder onto the view, or click ` +
+                        "the button and choose the same folder again. This is only needed once: the viewer keeps a copy " +
+                        "of these files. The browser may call this an upload, but the files stay on this computer.";
+                    app.packageConfigsNeeded = true;
                     return;
                 }
                 if (packages.some((files) => files.list().some((path) => /\.fsarchive$/i.test(path)))) {
@@ -825,7 +832,7 @@ export default async () => {
 
     async function rememberPackage(name, presets, origin) {
         try {
-            const { url, handle } = (await origin) ?? {};
+            const { url, handle, files } = (await origin) ?? {};
             if (url === undefined && handle === undefined) {
                 return;
             }
@@ -836,18 +843,85 @@ export default async () => {
                 name: root?.split("/").pop() || name,
                 detail: objects.slice(0, 2).join(", ") + more,
                 ...(url === undefined ? { handle } : { url: `${root}/` })
-            });
+            }, files && (await copyConfigs(files)));
         } catch (error) {
             console.warn("The package can't be listed as recent", error);
         }
     }
 
-    async function loadPreset(id) {
-        const preset = msfsPackage.presets.find((entry) => entry.id === id);
+    const presetById = (id) => msfsPackage.presets.find((entry) => entry.id === id);
+    /** The tree of a preset that isn't loaded yet; reading it for its liveries is no extra work. */
+    function preparedTree(preset) {
+        if (msfsPackage.prepared?.preset !== preset) {
+            msfsPackage.prepared = { preset, items: buildPresetTree(preset) };
+        }
+        return msfsPackage.prepared.items;
+    }
+    /**
+     * The livery to load: the wanted one if the preset has it (NoLivery: undefined), otherwise that
+     * of ?livery= (once) or the first one.
+     */
+    function chooseLivery(liveries, wantedId) {
+        const param = (msfsPackage.liveryParam ?? "").toLowerCase();
+        msfsPackage.liveryParam = undefined;
+        if (wantedId === NoLivery) {
+            return undefined;
+        }
+        return (
+            liveries.find(({ id }) => id === wantedId) ??
+            liveries.find(({ name, title }) => param !== "" && [name.toLowerCase(), title.toLowerCase()].includes(param)) ??
+            liveries[0]
+        );
+    }
+    const loadedLiveryId = () => msfsPackage.livery?.id ?? NoLivery;
+    /** Lists the liveries whose required tags the preset has. */
+    function showLiveries(liveries, chosen) {
+        const titleCount = (title) => liveries.filter((other) => other.title === title).length;
+        app.packageLiveries = liveries.map(({ id, title, name, added }) => ({
+            id,
+            title: titleCount(title) > 1 ? `${title} (${name})` : title,
+            added
+        }));
+        app.packageLiveriesPending = false;
+        app.selectedPackageLivery = chosen?.id ?? (liveries.length > 0 ? NoLivery : "");
+    }
+    // The liveries of the chosen preset, to choose one before loading it
+    app.packagePresetSelected.subscribe(async (id) => {
+        const preset = presetById(id);
+        app.packageLiveriesPending = false;
+        if (preset === undefined || id === msfsPackage.loadingPreset) {
+            return; // loadPreset lists them
+        }
+        app.packageLiveries = [];
+        if (preset.folder === undefined) {
+            return; // not modular
+        }
+        app.packageLiveriesPending = true;
+        try {
+            const isLoaded = id === app.loadedPackagePreset;
+            const wanted = isLoaded ? loadedLiveryId() : app.selectedPackageLivery;
+            const all = await findLiveries(preset, isLoaded ? msfsPackage.items : await preparedTree(preset));
+            if (app.selectedPackagePreset === id && msfsPackage.loadingPreset !== id && app.packageLiveriesPending) {
+                const liveries = all.filter(({ available }) => available);
+                showLiveries(liveries, chooseLivery(liveries, wanted));
+            }
+        } catch (error) {
+            console.warn("The liveries could not be listed", error); // loading the preset shows the reason
+            if (app.selectedPackagePreset === id) {
+                app.packageLiveriesPending = false;
+            }
+        }
+    });
+
+    async function loadPreset(id, liveryId = app.selectedPackageLivery) {
+        const preset = presetById(id);
         if (preset === undefined) {
             return;
         }
         const generation = ++msfsPackage.loading;
+        msfsPackage.loadingPreset = id;
+        app.selectedPackagePreset = id; // another one may be chosen while this one is reloaded
+        app.packageLiveriesPending = false;
         if (id !== app.loadedPackagePreset) {
             resetDecals(); // made for another aircraft
         }
@@ -855,31 +929,20 @@ export default async () => {
         app.packageStatus = `Reading the configuration of ${preset.title}…`;
         uiModel.goToLoadingState();
         try {
-            const items = await buildPresetTree(preset);
-            // Liveries whose required tags the preset has. The selection is kept while it is
-            // available ("none" = without livery); otherwise ?livery= (once) or the first one.
+            const tree = preparedTree(preset);
+            msfsPackage.prepared = undefined; // assemblePreset changes it
+            const items = await tree;
             const allLiveries = await findLiveries(preset, items);
             const preview = allLiveries.find((entry) => entry.id === decalPreviewId(preset));
             if (preview !== undefined) {
                 Object.assign(preview, { isPreview: true, base: msfsPackage.previewBase });
             }
+            if (generation !== msfsPackage.loading) {
+                return;
+            }
             const liveries = allLiveries.filter((livery) => livery.available);
-            const titleCount = (title) => liveries.filter((other) => other.title === title).length;
-            const wantedLivery = (msfsPackage.liveryParam ?? "").toLowerCase();
-            msfsPackage.liveryParam = undefined;
-            const livery =
-                app.selectedPackageLivery === NoLivery
-                    ? undefined
-                    : (liveries.find((entry) => entry.id === app.selectedPackageLivery) ??
-                      liveries.find((entry) => wantedLivery !== "" &&
-                          (entry.name.toLowerCase() === wantedLivery || entry.title.toLowerCase() === wantedLivery)) ??
-                      liveries[0]);
-            app.packageLiveries = liveries.map((entry) => ({
-                id: entry.id,
-                title: titleCount(entry.title) > 1 ? `${entry.title} (${entry.name})` : entry.title,
-                added: entry.added
-            }));
-            app.selectedPackageLivery = livery?.id ?? (liveries.length > 0 ? NoLivery : "");
+            const livery = chooseLivery(liveries, liveryId);
+            showLiveries(liveries, livery);
             const json = await assemblePreset(
                 preset,
                 items,
@@ -919,6 +982,10 @@ export default async () => {
             app.packageStatus = "";
             app.packageError = error?.message ?? String(error);
             uiModel.exitLoadingState();
+        } finally {
+            if (generation === msfsPackage.loading) {
+                msfsPackage.loadingPreset = undefined;
+            }
         }
     }
 
@@ -2071,13 +2138,14 @@ export default async () => {
     // a different livery reloads the shown preset with it
     app.packageLiveryChanged.subscribe((id) => {
         app.selectedPackageLivery = id;
-        if (app.loadedPackagePreset !== "") {
-            loadPreset(app.loadedPackagePreset);
+        const preset = app.selectedPackagePreset;
+        if (preset !== "" && [app.loadedPackagePreset, msfsPackage.loadingPreset].includes(preset)) {
+            loadPreset(preset);
         }
     });
     app.packageTextureFoldersFirstChanged.subscribe((foldersFirst) => {
         app.packageTextureFoldersFirst = foldersFirst;
-        loadPreset(app.loadedPackagePreset);
+        loadPreset(app.loadedPackagePreset, loadedLiveryId());
     });
     // Liveries of other packages. The classic folder dialog, because showDirectoryPicker hides
     // .cfg files.
@@ -2095,10 +2163,11 @@ export default async () => {
         input.click();
     });
     async function addPackageLiveries(entries) {
-        const { preset, items } = msfsPackage;
-        if (entries.length === 0 || app.loadedPackagePreset === "") {
+        const preset = presetById(app.selectedPackagePreset);
+        if (entries.length === 0 || preset === undefined) {
             return;
         }
+        const isLoaded = preset.id === app.loadedPackagePreset;
         const folder = entries[0][0].split("/")[0];
         const { added, unbuilt, builtInstead, otherAircraft } = addLiveries(preset, entries);
         if (added.length === 0) {
@@ -2109,9 +2178,10 @@ export default async () => {
             return;
         }
         const ids = new Set(added.map((id) => id.toLowerCase()));
-        const liveries = (await findLiveries(preset, items)).filter((livery) => ids.has(livery.id.toLowerCase()));
-        if (preset !== msfsPackage.preset) {
-            return; // another one was loaded meanwhile, with its own list
+        const all = await findLiveries(preset, isLoaded ? msfsPackage.items : await preparedTree(preset));
+        const liveries = all.filter((livery) => ids.has(livery.id.toLowerCase()));
+        if (preset.id !== app.selectedPackagePreset) {
+            return; // another one was chosen meanwhile, with its own list
         }
         const available = liveries.filter((livery) => livery.available);
         const others = liveries.filter((livery) => !livery.available);
@@ -2134,7 +2204,8 @@ export default async () => {
         }
         app.packageLiveryNote = notes.join(" ");
         if (available.length > 0) {
-            app.packageLiveryChanged.next(available[0].id);
+            showLiveries(all.filter((livery) => livery.available), available[0]);
+            app.packageLiveryChanged.next(available[0].id); // loads it, if the preset is loaded
         }
     }
     function openPackageUrl(url) {
@@ -2143,12 +2214,27 @@ export default async () => {
         releaseVirtualFiles();
         openPackages(() => PackageFiles.fromUrl(url), url, { url });
     }
-    function openPackageFolder(handle) {
+    /** @param {Array<[string, File]>} [files] the same folder's files, if .cfg files could be read */
+    function openPackageFolder(handle, files) {
+        msfsPackage.folder = handle;
         releaseVirtualFiles();
         openPackages(async () => {
             const entries = await scanDirectory(handle, (count) => {
                 app.packageStatus = `Listing files… ${count}`;
             });
+            if (entries.cfgHidden) {
+                const configs = files === undefined ? await recentPackages.configsOf(handle) : await copyConfigs(files);
+                const listed = new Set(entries.map(([path]) => path.toLowerCase()));
+                const added = (configs?.files ?? []).filter(([path]) => !listed.has(path.toLowerCase()));
+                entries.push(...added.map(([path, content]) => [path, new File([content], path.split("/").pop())]));
+                entries.cfgProbed += added.length;
+                if (added.length > 0 && configs.layout !== (await layoutStamp(entries))) {
+                    app.warn(
+                        `${handle.name} has changed since its .cfg files were saved. ` +
+                            "If something is missing or wrong, drop the folder onto the view once to update them."
+                    );
+                }
+            }
             msfsPackage.scannedCount = entries.length;
             msfsPackage.scannedFiles = entries.map(([path]) => path);
             msfsPackage.cfgBlocked = entries.cfgHidden && entries.cfgProbed === 0;
@@ -2161,8 +2247,28 @@ export default async () => {
                 );
             }
             return PackageFiles.fromFiles(entries, handle.name);
-        }, handle.name, { handle });
+        }, handle.name, { handle, files });
     }
+    /** Paths relative to the folder: without its own name in front. */
+    const insideFolder = (files) => files.map(([path, file]) => [path.substring(path.indexOf("/") + 1), file]);
+    // Another dialog for the folder just opened: this one can read .cfg files, but gives no
+    // handle to open the folder again.
+    app.packageReadConfigs.subscribe(() => {
+        const handle = msfsPackage.folder;
+        const input = document.createElement("input");
+        input.type = "file";
+        input.webkitdirectory = true;
+        input.addEventListener("change", () => {
+            const files = [...input.files].map((file) => [file.webkitRelativePath, file]);
+            const name = files[0]?.[0].split("/")[0];
+            if (name !== handle.name) {
+                app.packageError = `Choose the folder ${handle.name}${name ? `, not ${name}` : ""}.`;
+                return;
+            }
+            openPackageFolder(handle, insideFolder(files));
+        });
+        input.click();
+    });
     app.packageOpenUrl.subscribe((url) => {
         if (url.trim() !== "") {
             openPackageUrl(url.trim());
@@ -2192,7 +2298,7 @@ export default async () => {
     app.packageOpenFolder.subscribe(() => {
         const picked = window.showDirectoryPicker({ id: "msfsPackage", mode: "read" });
         picked.then(
-            openPackageFolder,
+            (handle) => openPackageFolder(handle),
             (error) => {
                 if (error?.name !== "AbortError") {
                     app.packageError = `The folder could not be opened: ${error?.message ?? error}`;
@@ -2207,7 +2313,7 @@ export default async () => {
         msfsPackage.scannedFiles = entries.map(([path]) => path);
         msfsPackage.cfgBlocked = false;
         releaseVirtualFiles();
-        openPackages(async () => PackageFiles.fromFiles(entries, top), top, files.folder?.then((handle) => ({ handle })));
+        openPackages(async () => PackageFiles.fromFiles(entries, top), top, files.folder?.then((handle) => ({ handle, files: insideFolder(entries) })));
     });
     {
         const packageParam = new URLSearchParams(window.location.search).get("package");
@@ -3153,8 +3259,7 @@ export default async () => {
                 materials: new Map(materials.map((one) => [one.id, { ...one, shown: one.model }])),
                 added
             };
-            app.selectedPackageLivery = id;
-            await loadPreset(app.loadedPackagePreset);
+            await loadPreset(app.loadedPackagePreset, id);
             if (msfsPackage.livery?.id !== id) {
                 return ""; // another livery was chosen meanwhile, or loading failed (Models tab)
             }

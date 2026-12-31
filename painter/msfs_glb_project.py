@@ -44,6 +44,8 @@ IMPORTED_LAYER = "Imported textures"
 # project is saved for the first time, so they stay until it is closed.
 _state = {"actions": [], "glb": None, "folder": None}
 
+# What to export: label -> key of the texture's slot (see texture_maps), None for all
+EXPORT_KINDS = {"ALL": None, "ALBD": "baseColor", "COMP": "comp", "NORM": "normal"}
 EXPORT_RESOLUTIONS = (512, 1024, 2048, 4096, 8192)
 MAX_TEXTURE_SET_WIDTH = 4096  # Painter's limit; only files can be larger
 PADDING_PER_PIXEL = 16 / 8192  # of a texture's width, as in PMDG's own textures
@@ -473,6 +475,18 @@ def export_config(entries, folder):
     return config, shared
 
 
+def keep_textures(config, names):
+    """Leaves only the textures with these names in the export configuration."""
+    presets = [
+        {**preset, "maps": [m for m in preset["maps"] if m["fileName"] in names]}
+        for preset in config["exportPresets"]
+    ]
+    presets = [preset for preset in presets if preset["maps"]]
+    left = {preset["name"] for preset in presets}
+    items = [item for item in config["exportList"] if item["exportPreset"] in left]
+    return {**config, "exportPresets": presets, "exportList": items}
+
+
 def tint_nodes():
     """Visible layers and effects that apply material factors."""
     for texture_set in textureset.all_texture_sets():
@@ -777,9 +791,9 @@ def on_action():
 
 
 class ExportDialog(QtWidgets.QDialog):
-    """Asks which texture sets to export, and the resolution of each."""
+    """Asks which textures of which texture sets to export, and the resolution of each set."""
 
-    def __init__(self, texture_sets, widths, skipped):
+    def __init__(self, texture_sets, widths, skipped, kind):
         super().__init__(ui.get_main_window())
         self.setWindowTitle(EXPORT_TITLE)
         self.checks = {}  # texture set name -> its checkbox
@@ -813,7 +827,11 @@ class ExportDialog(QtWidgets.QDialog):
         all_box.setPlaceholderText("Choose...")
         all_box.setCurrentIndex(-1)
         all_box.activated.connect(self.set_all)
+        self.kind_box = QtWidgets.QComboBox()
+        self.kind_box.addItems(list(EXPORT_KINDS))
+        self.kind_box.setCurrentIndex(max(self.kind_box.findText(kind), 0))
         all_row = QtWidgets.QFormLayout()
+        all_row.addRow("Textures", self.kind_box)
         all_row.addRow("Set all to", all_box)
         self.all_check = QtWidgets.QCheckBox()
         self.all_check.clicked.connect(self.check_all)
@@ -873,17 +891,18 @@ def own_resolution(texture_set):
 
 def on_export_action():
     metadata = project.Metadata("msfs_glb_project") if project.is_open() else None
-    entries = metadata and metadata.get("textures")
+    entries = json.loads(metadata and metadata.get("textures") or "[]")
     if not entries:
         show_error(f'Open a project created with "{TITLE}" first.', EXPORT_TITLE)
         return
-    config, shared = export_config(json.loads(entries), "")
+    config, shared = export_config(entries, "")
     exported = {item["rootPath"] for item in config["exportList"]}
     texture_sets = [item for item in textureset.all_texture_sets() if item.name in exported]
     dialog = ExportDialog(
         texture_sets,
         json.loads(metadata.get("resolutions") or "{}"),
         json.loads(metadata.get("skipped") or "[]"),
+        metadata.get("kind") or "ALL",
     )
     if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
         return
@@ -891,10 +910,21 @@ def on_export_action():
     skipped = dialog.skipped()
     metadata.set("resolutions", json.dumps(widths))  # preselected the next time
     metadata.set("skipped", json.dumps(skipped))
+    kind = dialog.kind_box.currentText()
+    metadata.set("kind", kind)
     # Only now, so that a shared texture is always written from the same texture set: from another
     # one it would replace the painted file with an unpainted one.
     config["exportList"] = [i for i in config["exportList"] if i["rootPath"] not in skipped]
     exported.difference_update(skipped)
+    key = EXPORT_KINDS[kind]
+    if key is not None:
+        names = {entry["names"][key] for entry in entries if key in entry["names"]}
+        config = keep_textures(config, names)
+        shared = {name: sets for name, sets in shared.items() if name in names}
+    if not config["exportList"]:
+        text = f"The ticked texture sets have no {kind} textures to write."
+        show_error(text + shared_notes(shared, exported), EXPORT_TITLE)
+        return
     folder = QtWidgets.QFileDialog.getExistingDirectory(ui.get_main_window(), EXPORT_TITLE)
     if not folder:
         return
