@@ -1,14 +1,19 @@
 // Content of the "Decal Livery" tab: decals for the loaded aircraft from a cut Painter export
-// (see logic/decal_livery.js).
+// (see logic/decal_livery.js), or ready-made ones, whose materials can be edited like in 3ds Max.
+
+import { buildMaterialEditor, changedKeys, setMaterialParam, setMaterialTexture } from "../logic/msfs_material_editor.js";
+import { setMaterialType } from "../logic/msfs_material_model.js";
+import { MaterialEditor } from "./material_editor.js";
 
 const NewColors = ["#c8102e", "#0b2f6b", "#f2a900", "#1f7a3d", "#111111", "#8a8d8f", "#ffffff"];
 
 export const DecalLiveryPanel = {
+    components: { MaterialEditor },
     props: {
         // undefined before the first import, else { files: { name, count: of parts }[], parts: { key,
-        // file, name, target, tag, areas: { key, material, color, triangles, tiles: keys, isCut }[],
+        // file, name, target, tag, areas: { key, material, color, triangles, tiles: keys, isCut, sheet }[],
         // problem, warning }[], tiles: { key, udim, name, texture }[], removed, materials: { id, name, color: "#rrggbb", textures: tile key
-        // -> File }[], assigned: area key -> material ID (areas without one aren't used), lift: mm }
+        // -> File, for ready-made decals also sheet, model, original, files }[], assigned: area key -> material ID (areas without one aren't used), lift: mm }
         decals: { type: Object, default: undefined },
         base: { type: String, default: undefined }, // title of the base livery
         busy: Boolean,
@@ -19,14 +24,22 @@ export const DecalLiveryPanel = {
         return {
             filter: "",
             show: "all", // or "cut", "unused", a material's ID
-            opened: {} // key of a group -> whether its parts are listed
+            opened: {}, // key of a group -> whether its parts are listed
+            rollouts: { parameters: true, textures: true }, // of the material editors
+            textureSize: "medium"
         };
+    },
+    created() {
+        this.urls = new Map(); // File -> URL to show it
+    },
+    beforeUnmount() {
+        this.urls.forEach((url) => URL.revokeObjectURL(url));
     },
     computed: {
         areas() {
             return this.decals.parts.flatMap(({ areas, ...part }) => areas.map((area) => ({ ...part, ...area })));
         },
-        /** The areas that pass the filters by file and color of the mask, the brightest first. */
+        /** The areas that pass the filters by file and color of the mask, the brightest first, or sheet. */
         groups() {
             const filter = this.filter.trim().toLowerCase();
             const isShown = {
@@ -35,9 +48,9 @@ export const DecalLiveryPanel = {
                 unused: ({ key }) => this.decals.assigned[key] === undefined
             };
             const matches = isShown[this.show] ?? (({ key }) => this.decals.assigned[key] === this.show);
-            const groups = new Map(); // file -> color -> areas
+            const groups = new Map(); // file -> color or sheet -> areas
             for (const area of this.areas.filter((one) => matches(one) && one.name.toLowerCase().includes(filter))) {
-                const color = area.color ?? "#ffffff";
+                const color = area.sheet ?? area.color ?? "#ffffff";
                 const byColor = groups.get(area.file) ?? groups.set(area.file, new Map()).get(area.file);
                 byColor.set(color, [...(byColor.get(color) ?? []), area]);
             }
@@ -45,11 +58,13 @@ export const DecalLiveryPanel = {
                 [...byColor].sort(([a], [b]) => (a < b ? 1 : -1)).map(([color, areas], index) => {
                     const usable = areas.filter(({ problem }) => problem === undefined);
                     const ids = new Set(usable.map(({ key }) => this.decals.assigned[key] ?? ""));
+                    const { sheet, material } = areas[0];
+                    const maskName = color === "#ffffff" ? "White or not cut" : color.substring(1).toUpperCase();
                     return {
                         key: `${file}/${color}`,
                         file: index === 0 && this.decals.files.length > 1 ? file : undefined, // its heading
-                        color,
-                        name: color === "#ffffff" ? "White or not cut" : color.substring(1).toUpperCase(),
+                        color: sheet === undefined ? color : undefined,
+                        name: sheet === undefined ? maskName : material,
                         areas,
                         usable,
                         assigned: ids.size > 1 ? "mixed" : [...ids][0]
@@ -62,6 +77,26 @@ export const DecalLiveryPanel = {
         },
         materialById() {
             return new Map(this.decals.materials.map((material) => [material.id, material]));
+        },
+        /** Material ID -> what the material editor shows, for ready-made decals */
+        editors() {
+            const sheets = this.decals.materials.filter(({ model }) => model !== undefined);
+            return new Map(
+                sheets.map(({ id, model, original, files }) => {
+                    const changed = changedKeys(model, original);
+                    const editor = buildMaterialEditor(model, {
+                        msfs: true,
+                        changed,
+                        describeTexture: (index) => ({
+                            file: files[index].name,
+                            thumbnail: this.urlOf(files[index]),
+                            status: "ok"
+                        }),
+                        textureChoices: files.map(({ name }, index) => ({ index, label: name }))
+                    });
+                    return [id, { ...editor, isEdited: changed.size > 0 }];
+                })
+            );
         },
         /** Material ID -> { count: of its areas, tiles: those its areas are in } */
         usage() {
@@ -104,8 +139,39 @@ export const DecalLiveryPanel = {
         isOpen({ key }) {
             return this.opened[key] ?? (this.groups.length === 1 || this.filter.trim() !== "");
         },
-        colorOf(id) {
-            return this.materialById.get(id)?.color;
+        urlOf(file) {
+            return this.urls.get(file) ?? this.urls.set(file, URL.createObjectURL(file)).get(file);
+        },
+        /** Style of the swatch of a material: its color, or its picture. */
+        swatchOf(id) {
+            const { color, model, files } = this.materialById.get(id) ?? {};
+            const picture = files?.[model.textures.BaseColor?.index];
+            return picture === undefined
+                ? { background: color }
+                : { background: `#ffffff url("${this.urlOf(picture)}") center / cover` };
+        },
+        /** @param {(model: object) => void} edit changes a copy of the material's model */
+        editModel({ id, model }, edit) {
+            const edited = structuredClone(model);
+            edit(edited);
+            this.editMaterial(id, { model: Object.freeze(edited) });
+        },
+        setParam(material, { param, value }) {
+            this.editModel(material, (model) => setMaterialParam(model, param, value));
+        },
+        setType(material, type) {
+            this.editModel(material, (model) => setMaterialType(model, type));
+        },
+        setSlot(material, { slot, textureIndex }) {
+            this.editModel(material, (model) => setMaterialTexture(model, slot, textureIndex));
+        },
+        /** Adds files to those the slots can have; one of the same name replaces the old one. */
+        addFiles({ id, files: old }, files) {
+            const added = new Map([...old, ...files].map((file) => [file.name, file]));
+            this.editMaterial(id, { files: [...added.values()] });
+        },
+        openTexture({ files }, { textureIndex }) {
+            window.open(this.urlOf(files[textureIndex]), "_blank", "noopener");
         },
         addMaterial() {
             const { materials } = this.decals;
@@ -157,7 +223,7 @@ export const DecalLiveryPanel = {
     template: `
 <div>
     <p class="textureFoldersInfo">
-        Turns parts cut out of the Substance Painter export into decal models of a livery. They hang on the same nodes as their originals, so they move with doors and flaps.
+        Turns parts cut out of the Substance Painter export, or decals with their own picture, into decal models of a livery. They hang on the same nodes as their originals, so they move with doors and flaps.
     </p>
     <label class="liveryField">
         <span>Decal meshes (.glb)</span>
@@ -171,13 +237,14 @@ export const DecalLiveryPanel = {
             <button class="button is-small textureFolderBtn" title="Remove" v-bind:aria-label="'Remove ' + file.name"
                 v-bind:disabled="busy" v-on:click="$emit('remove', file.name)">&#10005;</button>
         </div>
-        <p class="textureFoldersInfo">More files are added to these. A file with the same name replaces the old one, and its materials stay.</p>
+        <p class="textureFoldersInfo">More files are added to these. A file with the same name replaces the old one, and its materials stay. A .glb with "decals" in its name gets an MSFS decal material with the picture in it.</p>
         <div class="modelExport">
             <label class="label">Materials</label>
             <p class="textureFoldersInfo">At first one per color of the cut masks. A material is a color, or painted .png textures; the color is used wherever there is no texture.</p>
             <div v-for="material in decals.materials" v-bind:key="material.id" class="decalMaterial">
                 <div class="textureFolderRow">
-                    <input type="color" v-bind:aria-label="'Color of ' + material.name" v-bind:value="material.color"
+                    <span v-if="material.model" class="decalSwatch decalPicture" v-bind:style="swatchOf(material.id)"></span>
+                    <input v-else type="color" v-bind:aria-label="'Color of ' + material.name" v-bind:value="material.color"
                         v-on:change="editMaterial(material.id, { color: $event.target.value })">
                     <input class="input is-small" type="text" aria-label="Name of the material" v-bind:value="material.name" v-on:change="rename(material, $event)">
                     <span class="decalCount">{{ usage.get(material.id).count }} {{ usage.get(material.id).count === 1 ? "area" : "areas" }}</span>
@@ -185,7 +252,24 @@ export const DecalLiveryPanel = {
                         v-bind:title="usage.get(material.id).count > 0 ? 'Give its areas another material first' : 'Remove'"
                         v-bind:aria-label="'Remove ' + material.name" v-on:click="removeMaterial(material.id)">&#10005;</button>
                 </div>
-                <details v-if="usage.get(material.id).count > 0">
+                <details v-if="material.model" v-bind:open="editors.size === 1">
+                    <summary>MSFS material: {{ editors.get(material.id).type }}{{ editors.get(material.id).isEdited ? " (edited)" : "" }}</summary>
+                    <div class="maxEditor">
+                        <material-editor v-bind:editor="editors.get(material.id)" v-bind:edited="editors.get(material.id).isEdited" v-bind:rollouts="rollouts"
+                            v-model:texture-size="textureSize"
+                            v-on:param="setParam(material, $event)" v-on:type="setType(material, $event)" v-on:texture="setSlot(material, $event)"
+                            v-on:open="openTexture(material, $event)" v-on:reset="editMaterial(material.id, { model: material.original })">
+                            <template #textures>
+                                <label class="button is-small is-rounded is-outlined decalFile" title="More textures for the slots below, e.g. a normal map">
+                                    Add textures…
+                                    <input type="file" accept=".png" multiple v-bind:aria-label="'Add textures to ' + material.name" v-bind:disabled="busy"
+                                        v-on:change="choose($event, (files) => addFiles(material, files))">
+                                </label>
+                            </template>
+                        </material-editor>
+                    </div>
+                </details>
+                <details v-else-if="usage.get(material.id).count > 0">
                     <summary>Textures ({{ texturedCount(material) }} of {{ usage.get(material.id).tiles.length }})</summary>
                     <div class="textureFolderRow">
                         <span class="decalText"><span class="painterTexture">Assigned by the names of the originals</span></span>
@@ -216,7 +300,7 @@ export const DecalLiveryPanel = {
         <div class="modelExport">
             <label class="label">Parts</label>
             <p class="textureFoldersInfo">
-                Choose a material for all areas under a color of the mask, or open the color to choose one per part.
+                Choose a material for all areas under a color of the mask or with the same picture, or open the row to choose one per part.
                 {{ usedCount }} of {{ areas.length }} areas are used; those that weren't cut are not at first.
                 <span v-if="decals.removed > 0">{{ decals.removed }} more parts are empty after the cut.</span>
             </p>
@@ -234,11 +318,11 @@ export const DecalLiveryPanel = {
                     <p class="decalFileName" v-if="group.file">{{ group.file }}</p>
                     <div class="decalGroup">
                         <button class="decalToggle" v-bind:aria-expanded="isOpen(group)" v-on:click="opened[group.key] = !isOpen(group)">
-                            <span class="decalSwatch" v-bind:style="{ background: group.color }"></span>
+                            <span class="decalSwatch" v-if="group.color" v-bind:style="{ background: group.color }"></span>
                             <span class="decalName">{{ group.name }}</span>
                             <span class="decalCount">{{ group.areas.length }}</span>
                         </button>
-                        <span class="decalSwatch" v-bind:class="{ 'is-empty': !colorOf(group.assigned) }" v-bind:style="{ background: colorOf(group.assigned) }"></span>
+                        <span class="decalSwatch" v-bind:class="{ 'is-empty': !materialById.has(group.assigned) }" v-bind:style="swatchOf(group.assigned)"></span>
                         <span class="select is-small decalSelect"><select v-bind:aria-label="'Material of all shown areas of ' + group.name" v-bind:disabled="group.usable.length === 0"
                             v-bind:value="group.assigned" v-on:change="assign(group.usable, $event.target.value)">
                             <option value="mixed" disabled v-if="group.assigned === 'mixed'">Several</option>
@@ -255,7 +339,7 @@ export const DecalLiveryPanel = {
                                 <span class="painterWarning" v-if="area.problem ?? area.warning">{{ area.problem ?? area.warning }}</span>
                             </span>
                             <template v-if="area.problem === undefined">
-                                <span class="decalSwatch" v-bind:class="{ 'is-empty': !colorOf(decals.assigned[area.key]) }" v-bind:style="{ background: colorOf(decals.assigned[area.key]) }"></span>
+                                <span class="decalSwatch" v-bind:class="{ 'is-empty': !materialById.has(decals.assigned[area.key]) }" v-bind:style="swatchOf(decals.assigned[area.key])"></span>
                                 <span class="select is-small decalSelect"><select v-bind:aria-label="'Material of ' + area.name + ', ' + group.name"
                                     v-bind:value="decals.assigned[area.key] ?? ''" v-on:change="assign([area], $event.target.value)">
                                     <option value="">Not used</option>

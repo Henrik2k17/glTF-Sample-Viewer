@@ -107,7 +107,7 @@ const SlotFlagNames = ["REDUCE_LESS", "NO_GAMMA_CORRECTION", "TANGENT_DXT5N", "M
 /**
  * The slots a glTF material uses its textures for.
  * @param {object} material glTF material JSON
- * @returns {Array<[number, string]>} texture index, slot
+ * @returns {Array<[number, string, object]>} texture index, slot, the texture info it is in
  */
 function materialTextureSlots(material) {
     const found = [];
@@ -118,7 +118,7 @@ function materialTextureSlots(material) {
             }
             const slot = (object.blendMaskTexture && BlendMaskedPropertySlots[key]) || PropertySlots[key];
             if (slot !== undefined && typeof value.index === "number") {
-                found.push([value.index, slot]);
+                found.push([value.index, slot, value]);
             } else {
                 visit(value);
             }
@@ -189,4 +189,11 @@ function textureXml({ flags, hasTransparency, hasAlpha }, usedSlots) {
     return lines.join("\r\n");
 }
 
-export { materialTextureSlots, textureSettings, textureXml };
+/** The text of <image>.xml for an image to be compiled for a slot in high quality. */
+function sourceTextureXml(slot) {
+    const hasTransparency = !NoAlphaSlots.has(slot);
+    const flags = [...new Set([...SlotFlags[slot], "MIPMAP", "QUALITY_HIGH"])];
+    return textureXml({ flags, hasTransparency, hasAlpha: hasTransparency }, [slot]);
+}
+
+export { materialTextureSlots, sourceTextureXml, textureSettings, textureXml };

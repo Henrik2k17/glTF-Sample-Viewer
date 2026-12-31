@@ -4,7 +4,7 @@
 // model (msfs_material_model.js); main.js writes the model back to glTF and replaces the
 // material in the renderer.
 
-import { MaterialTypes } from "./msfs_material_model.js";
+import { MaterialTypes, ParameterDefaults } from "./msfs_material_model.js";
 
 const is = (type, ...types) => types.includes(type);
 const NoSurface = ["Invisible", "Environment Occluder"];
@@ -27,6 +27,67 @@ function colorToHex(color) {
 function hexToLinear(hex) {
     const value = parseInt(hex.slice(1), 16);
     return [16, 8, 0].map((shift) => srgbToLinear(((value >> shift) & 0xff) / 255));
+}
+
+const ColorParams = new Set(["baseColor", "emissive", "SSSColor"]);
+
+/** Sets a model's parameter to the value of an editor field. */
+function setMaterialParam({ params }, param, value) {
+    if (param === "baseColorAlpha") {
+        params.baseColor = [...params.baseColor.slice(0, 3), value];
+    } else if (ColorParams.has(param)) {
+        params[param] = [...hexToLinear(value), ...params[param].slice(3)];
+    } else if (param === "glassWidth") {
+        params.glassWidth = value / 1000; // shown in millimeters
+    } else {
+        params[param] = value;
+    }
+}
+
+/** Puts a texture into a slot of a model; without an index the slot gets empty. */
+function setMaterialTexture({ textures }, slot, textureIndex) {
+    if (textureIndex === undefined || textureIndex === "" || textureIndex === null) {
+        delete textures[slot];
+        return;
+    }
+    const kept = textures[slot];
+    // the UV2 occlusion map uses texture coordinates 1 (see the exporter)
+    textures[slot] = { ...(kept ?? {}), index: Number(textureIndex), texCoord: slot === "Occlusion" ? 1 : (kept?.texCoord ?? 0) };
+    if (textures[slot].texCoord === 0) delete textures[slot].texCoord;
+}
+
+// Numbers count as equal at the editor's 3 shown decimals (glass width: shown in mm), colours as
+// the #rrggbb of the color picker.
+function sameEditValue(key, a, b) {
+    if (ColorParams.has(key) && Array.isArray(a) && Array.isArray(b)) {
+        return colorToHex(a) === colorToHex(b) && sameEditValue("", a[3], b[3]);
+    }
+    if (typeof a === "number" && typeof b === "number") {
+        return Math.abs(a - b) <= (key === "glassWidth" ? 0.0000005 : 0.0005);
+    }
+    if (Array.isArray(a) && Array.isArray(b)) {
+        return a.length === b.length && a.every((value, i) => sameEditValue("", value, b[i]));
+    }
+    if (a !== null && b !== null && typeof a === "object" && typeof b === "object") {
+        const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+        return [...keys].every((name) => sameEditValue("", a[name], b[name]));
+    }
+    return a === b;
+}
+
+/**
+ * What of a model was edited; a value set back to the original one is no change any more.
+ * @returns {Set<string>} parameters, "type", "texture:<slot>"
+ */
+function changedKeys(model, original) {
+    const slots = new Set([...Object.keys(model.textures), ...Object.keys(original.textures)]);
+    return new Set([
+        ...(model.type === original.type ? [] : ["type"]),
+        ...Object.keys(ParameterDefaults).filter((key) => !sameEditValue(key, model.params[key], original.params[key])),
+        ...[...slots]
+            .filter((slot) => !sameEditValue("", model.textures[slot], original.textures[slot]))
+            .map((slot) => `texture:${slot}`)
+    ]);
 }
 
 // Field constructors; param: the model parameter the field edits
@@ -380,4 +441,4 @@ function getMaxTextureSlots(model) {
     return slots;
 }
 
-export { buildMaterialEditor, colorToHex, hexToLinear, getMaxTextureSlots };
+export { buildMaterialEditor, changedKeys, getMaxTextureSlots, setMaterialParam, setMaterialTexture };

@@ -57,7 +57,9 @@ GOOD TO KNOW
 - The Decal Livery tab turns parts cut out of the exported .glb into decal models of a livery. Import
   the cut .glb files (one or several) with the same aircraft loaded, make a list of materials (colors or textures) and choose
   one for each color of the cut masks, or for single parts. Check the result with "Show on the aircraft", then use "Create livery..." or
-  export the models. Parts that bend, such as wing skins, aren't supported yet.
+  export the models. A .glb with "decals" in its name that brings its picture, like the Decal Placer
+  exports it, gets an MSFS decal material with that picture; edit it on the same tab like in 3ds Max.
+  Parts that bend, such as wing skins, aren't supported yet.
 - To get a package's own textures as .png with their MSFS settings (.png.xml), use "Export MSFS
   textures" on the viewer's Liveries tab. The menu item of the same name in Painter exports what you
   painted.

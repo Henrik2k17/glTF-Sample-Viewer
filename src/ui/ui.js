@@ -3,6 +3,7 @@ import { Subject } from "rxjs";
 import "./sass.scss";
 import Buefy from "@ntohq/buefy-next";
 import { DecalLiveryPanel } from "./decal_livery_panel.js";
+import { MaterialEditor } from "./material_editor.js";
 import { LiveryDialog } from "./livery_dialog.js";
 import { MaterialTypes } from "../logic/msfs_material_model.js";
 import { PainterDialog } from "./painter_dialog.js";
@@ -349,7 +350,7 @@ const appCreated = createApp({
             environmentVisiblePrefState: true
         };
     },
-    components: { DecalLiveryPanel, LiveryDialog, PainterDialog },
+    components: { DecalLiveryPanel, LiveryDialog, MaterialEditor, PainterDialog },
     watch: {
         selectedAnimations: function (newValue) {
             this.selectedAnimationsChanged.next(newValue);
@@ -1004,31 +1005,6 @@ const appCreated = createApp({
                 }
             }
             this.materialHiddenChanged.next([...hidden]);
-        },
-        // Material editor spinners (3ds Max style): rounded display, range clamp, arrow steps
-        formatMaxNumber(field) {
-            const value = Number(field.value);
-            if (!Number.isFinite(value)) {
-                return field.value;
-            }
-            return field.integer ? Math.round(value) : Math.round(value * 1000) / 1000;
-        },
-        clampMaxNumber(field, value) {
-            if (!Number.isFinite(value)) {
-                return field.value;
-            }
-            const min = field.min ?? -Infinity;
-            const max = field.max ?? Infinity;
-            return Math.min(max, Math.max(min, value));
-        },
-        stepMaxNumber(field, direction) {
-            this.setMaxNumber(field, Number(field.value) + direction * (field.step || 0.01));
-        },
-        // field.scale: shown scaled (glass width in mm); main.js converts back
-        setMaxNumber(field, value) {
-            let clamped = this.clampMaxNumber(field, value);
-            clamped = field.integer ? Math.round(clamped) : Math.round(clamped * 100000) / 100000;
-            this.materialParamChanged.next({ param: field.param, value: clamped });
         },
         revealMaterial(index) {
             const group = this.materialsList.find((row) => row.index === index)?.group;

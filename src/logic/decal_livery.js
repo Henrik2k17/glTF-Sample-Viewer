@@ -8,10 +8,15 @@
 //
 // The glTFs are written like the package builder compiles them (the builder takes compiled ones
 // as they are), because the parts are added to the models the base livery already has.
+//
+// Ready-made decals (a .glb with "decals" in its name, or objects named X_decals like the Decal
+// Placer of the projection tool writes them) come with a picture, the sheet. Each of their
+// materials becomes an MSFS decal material with the picture, which can be edited like in 3ds Max.
 
 import { CompiledModel, localMatrix, multiplyMatrices } from "./msfs_compiled_writer.js";
+import { readMaterial, writeMaterial } from "./msfs_material_model.js";
 import { normalizePath } from "./msfs_package.js";
-import { textureXml } from "./msfs_texture_xml.js";
+import { materialTextureSlots, sourceTextureXml } from "./msfs_texture_xml.js";
 
 const NamePrefix = "LIV_";
 const PreviewFolder = "liveries/viewer/decal_preview"; // of the livery made to look at the decals
@@ -19,6 +24,9 @@ const GlbMagic = 0x46546c67;
 const JsonChunk = 0x4e4f534a;
 const BinaryChunk = 0x004e4942;
 const Triangles = 4;
+const DecalFile = /decals/i;
+const DecalNode = /_decals(\.\d+)?$/i; // .001: added by Blender
+const Identity = localMatrix({});
 
 const uniqueId = (object) => object?.extensions?.ASOBO_unique_id?.id;
 const baseName = (path) => path.substring(path.lastIndexOf("/") + 1);
@@ -92,6 +100,25 @@ const countTriangles = (json, mesh) =>
         0
     );
 
+/** @returns {(index: number) => number[]} a node's matrix in the scene */
+function worldMatrices(nodes) {
+    const parents = parentsOf(nodes);
+    const worlds = [];
+    const worldOf = (index) =>
+        (worlds[index] ??=
+            parents[index] === undefined
+                ? localMatrix(nodes[index])
+                : multiplyMatrices(worldOf(parents[index]), localMatrix(nodes[index])));
+    return worldOf;
+}
+
+/** The index of each node's parent. */
+function parentsOf(nodes) {
+    const parents = [];
+    nodes.forEach((node, index) => node.children?.forEach((child) => (parents[child] = index)));
+    return parents;
+}
+
 /**
  * What the loaded preset offers for decals.
  * @param {object[]} nodes of the assembled glTF, see assemblePreset
@@ -112,15 +139,7 @@ function aircraftParts(nodes, items) {
         }
     }
 
-    const parents = [];
-    nodes.forEach((node, index) => node.children?.forEach((child) => (parents[child] = index)));
-    const worlds = [];
-    const worldOf = (index) =>
-        (worlds[index] ??=
-            parents[index] === undefined
-                ? localMatrix(nodes[index])
-                : multiplyMatrices(worldOf(parents[index]), localMatrix(nodes[index])));
-
+    const worldOf = worldMatrices(nodes);
     const parts = [];
     const names = new Set();
     nodes.forEach((node, index) => {
@@ -149,9 +168,10 @@ const matrixDistance = (a, b) => a.reduce((largest, value, i) => Math.max(larges
 /**
  * The aircraft's node a node of the .glb was exported from: by its source if the export wrote
  * it, else by name. Equal names (e.g. on all engines) are told apart by where they are.
+ * @param {number[]} world the node's matrix in the scene of the .glb
  * @returns {{original?: object, problem?: string}}
  */
-function findOriginal(node, originals, byName) {
+function findOriginal(node, world, originals, byName) {
     const candidates = byName.get(node.name) ?? [];
     const source = node.extras?.msfsSource;
     const exact = source && originals.find(({ path, index }) => path === source.path && index === source.index);
@@ -161,15 +181,38 @@ function findOriginal(node, originals, byName) {
     if (candidates.length === 0) {
         return { problem: "The loaded aircraft has no part with this name." };
     }
-    if (node.matrix !== undefined) {
+    if (matrixDistance(world, Identity) > 0) {
         const [first, second] = candidates
-            .map((original) => ({ original, distance: matrixDistance(node.matrix, original.world) }))
+            .map((original) => ({ original, distance: matrixDistance(world, original.world) }))
             .sort((a, b) => a.distance - b.distance);
         if (second.distance > 2 * first.distance + 0.01) {
             return { original: first.original };
         }
     }
     return { problem: `The aircraft has ${candidates.length} parts with this name and none is in this place.` };
+}
+
+/**
+ * The node of a .glb whose name is that of the aircraft's part: for a decal object (X_decals) the
+ * part it is below or, without one, named after.
+ * @returns {{node: object, index: number, offset?: number[]}} offset: matrix of the decal object
+ *   within the part, if it was moved
+ */
+function findHost({ nodes }, parents, index, byName) {
+    const node = nodes[index];
+    if (byName.has(node.name) || !DecalNode.test(node.name ?? "")) {
+        return { node, index };
+    }
+    const parent = nodes[parents[index]];
+    if (!byName.has(parent?.name)) {
+        return { node: { ...node, name: node.name.replace(DecalNode, "") }, index };
+    }
+    const offset = localMatrix(node);
+    return {
+        node: parent,
+        index: parents[index],
+        offset: matrixDistance(offset, Identity) > 0 ? offset : undefined
+    };
 }
 
 /**
@@ -196,13 +239,16 @@ function placeOf(json, index) {
  * @param {ArrayBuffer} data the .glb
  * @param {object[]} originals see aircraftParts
  * @param {PackageFiles} files of the aircraft
- * @returns {Promise<object>} { file, parts, tiles, removed }
+ * @returns {Promise<object>} { file, parts, tiles, sheets, removed }
  *   parts: { key, file, glb, index: node in the .glb, name, triangles, areas, target, tags, transform, world,
  *   problem, warning }; areas: what a part has of each material of the .glb, i.e. of each color of
  *   the mask it was cut with: { key, material: name without the color, color: "#rrggbb", undefined
- *   for white or without a mask, triangles, tiles: keys, isCut: whether to use it by default };
+ *   for white or without a mask, triangles, tiles: keys, isCut: whether to use it by default, sheet:
+ *   key, for ready-made decals, index: of the material in the .glb };
  *   tiles: what a texture can be painted for, a material or a UV tile of it, the same in all files
- *   of an aircraft: { key, material: name, udim, name, texture: file name of the original }; removed: number of parts the cut left nothing of
+ *   of an aircraft: { key, material: name, udim, name, texture: file name of the original }; sheets: materials of
+ *   ready-made decals: { key, name, color: linear RGBA, picture: File }; removed: number of parts the
+ *   cut left nothing of
  */
 async function importDecals(file, data, originals, files) {
     const sources = new Map(); // glTF path -> its JSON
@@ -221,11 +267,16 @@ async function importDecals(file, data, originals, files) {
     const parts = [];
     const tiles = new Map(); // key -> tile
     const cutMaterials = new Set();
+    const sheetAreas = []; // of ready-made decals
+    const parents = parentsOf(json.nodes ?? []);
+    const worldOf = worldMatrices(json.nodes ?? []);
     let removed = 0;
     for (const [index, node] of (json.nodes ?? []).entries()) {
-        const { original, problem } = findOriginal(node, originals, byName);
+        const host = findHost(json, parents, index, byName);
+        const { original, problem } = findOriginal(host.node, worldOf(host.index), originals, byName);
         if (node.mesh === undefined) {
-            removed += original === undefined ? 0 : 1;
+            const hasDecals = node.children?.some((child) => DecalNode.test(json.nodes[child].name ?? ""));
+            removed += original === undefined || hasDecals ? 0 : 1;
             continue;
         }
         const mesh = json.meshes[node.mesh];
@@ -246,10 +297,14 @@ async function importDecals(file, data, originals, files) {
         const source = await readSource(original.path);
         const sourceNode = source.nodes[original.index];
         const place = placeOf(source, original.index);
+        const { offset } = host;
         Object.assign(part, {
             target: place.target,
-            transform: place.transform,
-            world: original.world,
+            transform:
+                offset === undefined
+                    ? place.transform
+                    : { matrix: multiplyMatrices(localMatrix(place.transform), offset) },
+            world: offset === undefined ? original.world : multiplyMatrices(original.world, offset),
             // a tag only this part of the aircraft has, if there is one
             tags: [...original.tags].sort(
                 (a, b) => original.sharedTags.includes(a) - original.sharedTags.includes(b)
@@ -263,8 +318,15 @@ async function importDecals(file, data, originals, files) {
         } else if (original.sharedTags.includes(part.tags[0])) {
             part.warning = `Several parts of the aircraft have the tag ${part.tags[0]}: the simulator adds the decal to all that have its node.`;
         }
-        if (part.triangles < sourceTriangles(source, sourceNode)) {
-            part.areas.forEach(({ material }) => cutMaterials.add(material));
+        const isDecalNode = host.node !== node;
+        const isComplete = !isDecalNode && part.triangles >= sourceTriangles(source, sourceNode);
+        for (const area of part.areas) {
+            const hasSheet = (isDecalNode || DecalFile.test(file)) && findPicture(json, area.index) !== undefined;
+            if (hasSheet && !isComplete && part.problem === undefined) {
+                sheetAreas.push(area);
+            } else if (!isComplete) {
+                cutMaterials.add(area.material);
+            }
         }
     }
     // The other materials' parts are complete, so they weren't meant to be decals
@@ -273,13 +335,64 @@ async function importDecals(file, data, originals, files) {
     for (const { areas: own, problem } of parts) {
         own.forEach((area) => (area.isCut = problem === undefined && cutMaterials.has(area.material)));
     }
-    return { file, parts, tiles: [...tiles.values()], removed };
+    const sheets = await readSheets(file, glb, new Set(sheetAreas.map(({ index }) => index)));
+    for (const area of sheetAreas) {
+        area.isCut = true;
+        area.sheet = sheets.get(area.index).key;
+    }
+    return { file, parts, tiles: [...tiles.values()], sheets: [...sheets.values()], removed };
+}
+
+/** The image in the .glb a material has as its base color. */
+function findPicture(json, materialIndex) {
+    const texture = json.materials?.[materialIndex]?.pbrMetallicRoughness?.baseColorTexture;
+    const image = json.images?.[json.textures?.[texture?.index]?.source];
+    return image?.bufferView === undefined ? undefined : image;
+}
+
+/**
+ * The materials of ready-made decals, see importDecals.
+ * @param {Set<number>} indices of the materials
+ * @returns {Promise<Map<number, object>>} material index -> sheet
+ */
+async function readSheets(file, { json, binary }, indices) {
+    const pictures = new Map(); // image -> File, the same for all materials with it
+    const sheets = new Map();
+    for (const index of indices) {
+        const { name = `Material ${index}`, pbrMetallicRoughness } = json.materials[index];
+        const image = findPicture(json, index);
+        if (!pictures.has(image)) {
+            const { byteOffset = 0, byteLength } = json.bufferViews[image.bufferView];
+            const content = new Blob([binary.subarray(byteOffset, byteOffset + byteLength)], { type: image.mimeType });
+            const fileName = `${safeName(textureName(image.name || name))}.png`;
+            pictures.set(image, new File([await toPng(content)], fileName, { type: "image/png" }));
+        }
+        sheets.set(index, {
+            key: `${file}/${name}`,
+            name,
+            color: pbrMetallicRoughness.baseColorFactor ?? [1, 1, 1, 1],
+            picture: pictures.get(image)
+        });
+    }
+    return sheets;
+}
+
+/** The package builder is given .png files; Blender also puts .jpg ones into a .glb. */
+async function toPng(blob) {
+    if (blob.type === "image/png") {
+        return blob;
+    }
+    const bitmap = await createImageBitmap(blob);
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    canvas.getContext("2d").drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return await canvas.convertToBlob({ type: "image/png" });
 }
 
 /**
  * The content of several imported files, which are made into the same livery.
  * @param {object[]} imported see importDecals
- * @returns {{parts: object[], tiles: object[], removed: number}}
+ * @returns {{parts: object[], tiles: object[], sheets: object[], removed: number}}
  */
 function combineDecals(imported) {
     const tiles = new Map(imported.flatMap((one) => one.tiles).map((tile) => [tile.key, tile]));
@@ -288,6 +401,7 @@ function combineDecals(imported) {
         tiles: [...tiles.values()].sort(
             (a, b) => a.material.localeCompare(b.material) || (a.udim ?? 0) - (b.udim ?? 0)
         ),
+        sheets: imported.flatMap(({ sheets }) => sheets),
         removed: imported.reduce((sum, { removed }) => sum + removed, 0)
     };
 }
@@ -301,15 +415,20 @@ function sourceTriangles(json, node) {
 
 /**
  * The cut tool gives what is under each color of a mask a copy of the material with the color
- * added to its name (Tail -> Tail_FF0000); white keeps the material itself.
+ * added to its name (Tail -> Tail_FF0000, in Blender also Tail_FF0000.001); white keeps the
+ * material itself.
  * @returns {{base: number, color?: string}[]} per material: the original's index and "#rrggbb"
  */
 function readMaskColors(json) {
     const names = (json.materials ?? []).map(({ name }) => name);
     return names.map((name, index) => {
-        const [, original, color] = /^(.*)_([0-9A-F]{6})$/.exec(name ?? "") ?? [];
-        const base = original === undefined ? -1 : names.indexOf(original);
-        return base < 0 ? { base: index } : { base, color: `#${color.toLowerCase()}` };
+        const [, original, color] = /^(.*)_([0-9A-F]{6})(?:\.\d+)?$/.exec(name ?? "") ?? [];
+        if (original === undefined) {
+            return { base: index };
+        }
+        // A file with only the cut parts can lack the material itself
+        const base = names.indexOf(original);
+        return { base: base < 0 ? index : base, color: `#${color.toLowerCase()}` };
     });
 }
 
@@ -354,7 +473,7 @@ function listAreas(part, tiles) {
         const { base, color } = maskColors[index] ?? { base: index };
         if (!areas.has(index)) {
             const material = json.materials?.[base]?.name ?? "Material";
-            areas.set(index, { key: areaKey(part, index), material, color, triangles: 0, tiles: [] });
+            areas.set(index, { key: areaKey(part, index), index, material, color, triangles: 0, tiles: [] });
         }
         const area = areas.get(index);
         area.triangles += countTriangles(json, { primitives: [primitive] });
@@ -386,15 +505,24 @@ function usedTiles(glb, primitive, materialIndex) {
 
 /**
  * The materials to begin with and the areas they are on: one per color of the masks for all cut
- * areas. Those from before are kept, e.g. after adding a file or cutting one again.
+ * areas, and one per material of ready-made decals. Those from before are kept, e.g. after adding a file or cutting one again.
  * @param {object} imported see combineDecals
  * @param {object} [previous] { parts, materials, assigned }
  * @returns {{materials: object[], assigned: Object<string, number>}} materials: { id, name, color:
- *   "#rrggbb", textures: tile key -> File, mask: color of the masks it was made for }; assigned: area
- *   key -> material ID
+ *   "#rrggbb", textures: tile key -> File, mask: color of the masks it was made for }, for ready-made
+ *   decals also { sheet: key, model: see readMaterial, its textures are indices of files, original:
+ *   the model before any edit, files: File[], the first one is the picture of the sheet }; assigned:
+ *   area key -> material ID
  */
 function assignMaterials(imported, previous) {
-    const materials = [...(previous?.materials ?? [])];
+    const sheets = new Map(imported.sheets.map((sheet) => [sheet.key, sheet]));
+    // A file imported again can have a new picture
+    const materials = (previous?.materials ?? []).map((material) => {
+        const picture = sheets.get(material.sheet)?.picture;
+        return picture === undefined || picture === material.files[0]
+            ? material
+            : { ...material, files: [picture, ...material.files.slice(1)] };
+    });
     // The same name can be in several places, e.g. on all engines
     const listPlaces = ({ parts }) =>
         parts
@@ -413,11 +541,25 @@ function assignMaterials(imported, previous) {
     for (const { file, area, place } of previous === undefined ? [] : listPlaces(previous)) {
         const id = previous.assigned[area.key];
         before.set(place, { area, id });
-        for (const key of id === undefined ? [] : [inFile(file, area.color), area.color]) {
+        for (const key of id === undefined || area.sheet !== undefined ? [] : [inFile(file, area.color), area.color]) {
             byColor.set(key, byColor.get(key) ?? id);
         }
     }
-    const materialFor = (file, color) => {
+    const newId = () => Math.max(0, ...materials.map((one) => one.id)) + 1;
+    const materialForSheet = (key) => {
+        let material = materials.find(({ sheet }) => sheet === key);
+        if (material === undefined) {
+            const { name, color, picture } = sheets.get(key);
+            const model = sheetModel(color);
+            material = { id: newId(), name, color: "#ffffff", textures: {}, sheet: key, model, original: model, files: [picture] };
+            materials.push(material);
+        }
+        return material.id;
+    };
+    const materialFor = (file, { sheet, color }) => {
+        if (sheet !== undefined) {
+            return materialForSheet(sheet);
+        }
         const known = byColor.get(inFile(file, color)) ?? byColor.get(color);
         if (known !== undefined) {
             return known;
@@ -425,7 +567,7 @@ function assignMaterials(imported, previous) {
         const mask = color ?? "#ffffff";
         let material = materials.find((one) => one.mask === mask); // its file was removed
         if (material === undefined) {
-            const id = Math.max(0, ...materials.map((one) => one.id)) + 1;
+            const id = newId();
             const name = color === undefined ? "White" : color.substring(1).toUpperCase();
             material = { id, name, color: mask, textures: {}, mask };
             materials.push(material);
@@ -439,14 +581,15 @@ function assignMaterials(imported, previous) {
         const old = before.get(place);
         const wasLeftOut = old?.area.isCut && old.id === undefined;
         if (old?.id !== undefined || (area.isCut && !wasLeftOut)) {
-            assigned[area.key] = old?.id ?? materialFor(file, area.color);
+            assigned[area.key] = old?.id ?? materialFor(file, area);
         }
     }
     return { materials, assigned };
 }
 
-/** Name of a texture file without folder and image extensions (X_ALBD.PNG.KTX2 -> x_albd). */
-const textureKey = (name) => baseName(name).replace(/(\.(png|tiff?|tga|dds|ktx2|jpe?g))+$/i, "").toLowerCase();
+/** Name of a texture file without folder and image extensions (X_ALBD.PNG.KTX2 -> X_ALBD). */
+const textureName = (name) => baseName(name).replace(/(\.(png|tiff?|tga|dds|ktx2|jpe?g))+$/i, "");
+const textureKey = (name) => textureName(name).toLowerCase();
 
 /**
  * The tiles whose original texture an image file is named like, e.g. for a folder of Painter
@@ -473,7 +616,7 @@ const linearColor = (hex) =>
 const decalMaterial = (name, color) => ({
     name,
     alphaMode: "BLEND",
-    pbrMetallicRoughness: { baseColorFactor: [...color, 1], metallicFactor: 0 },
+    pbrMetallicRoughness: { baseColorFactor: color, metallicFactor: 0 },
     extensions: {
         ASOBO_material_draw_order: { drawOrderOffset: 1 }, // below the placards
         ASOBO_material_geometry_decal: {
@@ -486,6 +629,13 @@ const decalMaterial = (name, color) => ({
         }
     }
 });
+
+/** The model of the material of ready-made decals, never changed in place: Vue leaves it as it is. */
+function sheetModel(color) {
+    const material = decalMaterial(undefined, color);
+    material.pbrMetallicRoughness.baseColorTexture = { index: 0 };
+    return Object.freeze(readMaterial(material));
+}
 
 /** Position as a key: vertices split at UV seams and hard edges have the same one. */
 const positionKey = (positions, i) =>
@@ -537,19 +687,53 @@ function readPrimitive(glb, primitive) {
     }
     const positions = Float32Array.from(readAccessor(glb, POSITION));
     const count = positions.length / 3;
-    return {
-        positions,
-        normals: readAccessor(glb, NORMAL),
-        tangents:
-            TANGENT === undefined
-                ? Float32Array.from({ length: count * 4 }, (_, i) => (i % 4 === 0 || i % 4 === 3 ? 1 : 0))
-                : readAccessor(glb, TANGENT),
-        uvs: TEXCOORD_0 === undefined ? new Float32Array(count * 2) : readAccessor(glb, TEXCOORD_0),
-        indices:
-            primitive.indices === undefined
-                ? Uint32Array.from({ length: count }, (_, i) => i)
-                : readAccessor(glb, primitive.indices)
-    };
+    const normals = readAccessor(glb, NORMAL);
+    const uvs = TEXCOORD_0 === undefined ? new Float32Array(count * 2) : readAccessor(glb, TEXCOORD_0);
+    const indices =
+        primitive.indices === undefined
+            ? Uint32Array.from({ length: count }, (_, i) => i)
+            : readAccessor(glb, primitive.indices);
+    const tangents =
+        TANGENT === undefined ? calculateTangents(positions, normals, uvs, indices) : readAccessor(glb, TANGENT);
+    return { positions, normals, tangents, uvs, indices };
+}
+
+/** Tangents for normal maps, which Blender leaves out by default: the direction of U at each vertex. */
+function calculateTangents(positions, normals, uvs, indices) {
+    const count = positions.length / 3;
+    const along = [new Float64Array(count * 3), new Float64Array(count * 3)]; // U, V
+    const edge = (values, size, from, to) =>
+        Array.from({ length: size }, (_, c) => values[to * size + c] - values[from * size + c]);
+    for (let t = 0; t + 2 < indices.length; t += 3) {
+        const corners = [indices[t], indices[t + 1], indices[t + 2]];
+        const [a, b, c] = corners;
+        const [ab, ac] = [edge(positions, 3, a, b), edge(positions, 3, a, c)];
+        const [[u1, v1], [u2, v2]] = [edge(uvs, 2, a, b), edge(uvs, 2, a, c)];
+        const side = Math.sign(u1 * v2 - u2 * v1); // larger triangles count more
+        for (const corner of corners) {
+            for (let axis = 0; axis < 3; axis++) {
+                along[0][corner * 3 + axis] += side * (ab[axis] * v2 - ac[axis] * v1);
+                along[1][corner * 3 + axis] += side * (ac[axis] * u1 - ab[axis] * u2);
+            }
+        }
+    }
+    const tangents = new Float32Array(count * 4);
+    for (let i = 0; i < count; i++) {
+        const [normal, u, v] = [normals, ...along].map((values) => [0, 1, 2].map((axis) => values[i * 3 + axis]));
+        const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        const height = dot(u, normal);
+        const tangent = u.map((value, axis) => value - height * normal[axis]);
+        const length = Math.hypot(...tangent);
+        if (length === 0) {
+            tangents.set([1, 0, 0, 1], i * 4); // no UVs
+            continue;
+        }
+        const [[nx, ny, nz], [tx, ty, tz]] = [normal, tangent];
+        const bitangent = [ny * tz - nz * ty, nz * tx - nx * tz, nx * ty - ny * tx];
+        // V points down in glTF, the bitangent up
+        tangents.set([...tangent.map((value) => value / length), dot(bitangent, v) > 0 ? -1 : 1], i * 4);
+    }
+    return tangents;
 }
 
 /**
@@ -688,14 +872,13 @@ async function openModel(files, base, tag, modelXml) {
  * @param {PackageFiles} options.files of the aircraft
  * @param {object} options.aircraft see aircraftParts
  * @param {object} [options.base] base livery, whose models are kept
- * @param {boolean} [options.compiledTextures] whether the textures will have been compiled
- *   (X.PNG.KTX2, for the simulator) or are used as they are (to look at the livery here)
- * @returns {Promise<{contents: Map<string, Blob | string>, names: Map<string, string>}>}
- *   contents: path in the livery -> content; names: part.key -> new name
+ * @returns {Promise<{contents: Map<string, Blob | string>, names: Map<string, string>, added:
+ *   object[]}>} contents: path in the livery -> content; names: part.key -> new name; added: the new
+ *   materials of the glTFs: { id: see assignMaterials, path: of the glTF, index: in it }
  */
 async function buildDecalModels(decals, options) {
     const { parts, tiles } = decals;
-    const { materials, assigned, lift, files, aircraft, base, compiledTextures = true } = options;
+    const { materials, assigned, lift, files, aircraft, base } = options;
     const materialOf = (area) => materials.find(({ id }) => id === assigned[area]);
     const chosen = parts.filter(
         ({ problem, areas }) => problem === undefined && areas.some(({ key }) => materialOf(key) !== undefined)
@@ -721,26 +904,37 @@ async function buildDecalModels(decals, options) {
     }
 
     const contents = new Map();
-    const textureNames = new Map(); // file -> name of the texture
+    const textureNames = new Map(); // file -> slot -> name of the texture
     const usedNames = new Set(
         files
             .list()
             .filter((path) => !path.toLowerCase().includes(`/${PreviewFolder}/`))
             .map(textureKey)
     );
-    const textureOf = (file) => {
-        if (!textureNames.has(file)) {
+    /** @param {string} slot what it is used for, which decides how it is compiled */
+    const textureOf = (file, slot) => {
+        const bySlot = textureNames.get(file) ?? textureNames.set(file, new Map()).get(file);
+        if (!bySlot.has(slot)) {
             const name = newName(safeName(textureKey(file.name)).toUpperCase(), usedNames);
-            textureNames.set(file, `${name}.png`);
+            bySlot.set(slot, `${name}.png.KTX2`);
             contents.set(`texture/${name}.png`, file);
-            const settings = { flags: ["REDUCE_LESS", "MIPMAP", "QUALITY_HIGH"], hasTransparency: true, hasAlpha: true };
-            contents.set(`texture/${name}.png.xml`, textureXml(settings, ["DECAL0"]));
+            contents.set(`texture/${name}.png.xml`, sourceTextureXml(slot));
         }
-        return textureNames.get(file) + (compiledTextures ? ".KTX2" : "");
+        return bySlot.get(slot);
+    };
+    const addTexture = (json, file, slot) => {
+        (json.images ??= []).push({
+            uri: `..\\TEXTURE\\${textureOf(file, slot)}`,
+            extras: "ASOBO_image_converted_meta"
+        });
+        (json.textures ??= []).push({ extensions: { MSFT_texture_dds: { source: json.images.length - 1 } } });
+        json.extensionsUsed = [...new Set([...(json.extensionsUsed ?? []), "MSFT_texture_dds"])];
+        json.extensionsRequired = [...new Set([...(json.extensionsRequired ?? []), "MSFT_texture_dds"])];
+        return json.textures.length - 1;
     };
     const added = new Map(); // glTF -> material ID and tile key -> index of the glTF's material
     /** @param {string} [tile] key of the tile whose texture is on it, else it has the color */
-    const materialIndex = (json, { id, name: ownName, color, textures }, tile) => {
+    const materialIndex = (json, { id, name: ownName, color, textures, model, files: ownFiles }, tile) => {
         if (!added.has(json)) {
             added.set(json, new Map());
         }
@@ -754,20 +948,19 @@ async function buildDecalModels(decals, options) {
         // The base livery can have a material of this name, e.g. if it was made here too
         const usedByModel = new Set(json.materials.map((material) => material.name?.toLowerCase()));
         const name = newName(safeName(ownName + suffix), usedByModel);
-        const material = decalMaterial(name, file === undefined ? linearColor(color) : [1, 1, 1]);
+        let material;
         if (file !== undefined) {
-            (json.images ??= []).push({
-                uri: `..\\TEXTURE\\${textureOf(file)}`,
-                extras: "ASOBO_image_converted_meta"
-            });
-            (json.textures ??= []).push({
-                extensions: { MSFT_texture_dds: { source: json.images.length - 1 } }
-            });
-            material.pbrMetallicRoughness.baseColorTexture = { index: json.textures.length - 1 };
-            json.extensionsUsed = [...new Set([...(json.extensionsUsed ?? []), "MSFT_texture_dds"])];
-            json.extensionsRequired = [...new Set([...(json.extensionsRequired ?? []), "MSFT_texture_dds"])];
+            material = decalMaterial(name, [1, 1, 1, 1]);
+            material.pbrMetallicRoughness.baseColorTexture = { index: addTexture(json, file, "DECAL0") };
+        } else if (model !== undefined) {
+            material = writeMaterial({ ...model, name });
+            for (const [index, slot, info] of materialTextureSlots(material)) {
+                info.index = addTexture(json, ownFiles[index], slot);
+            }
+        } else {
+            material = decalMaterial(name, [...linearColor(color), 1]);
         }
-        const used = ["ASOBO_unique_id", ...Object.keys(material.extensions)];
+        const used = ["ASOBO_unique_id", ...Object.keys(material.extensions ?? {})];
         json.extensionsUsed = [...new Set([...(json.extensionsUsed ?? []), ...used])];
         known.set(key, json.materials.push(material) - 1);
         return known.get(key);
@@ -819,8 +1012,12 @@ async function buildDecalModels(decals, options) {
         }
     }
 
+    const addedMaterials = [];
     for (const { gltfs, xml } of models.values()) {
         for (const [path, model] of gltfs) {
+            for (const [key, index] of added.get(model.json) ?? []) {
+                addedMaterials.push({ id: Number.parseInt(key), path, index });
+            }
             const { json, binary } = model.finish();
             contents.set(path, JSON.stringify(json));
             contents.set(`${folderOf(path)}/${decodeURIComponent(json.buffers[0].uri)}`, new Blob([binary]));
@@ -829,7 +1026,7 @@ async function buildDecalModels(decals, options) {
             contents.set(...xml);
         }
     }
-    return { contents, names };
+    return { contents, names, added: addedMaterials };
 }
 
 export { PreviewFolder, aircraftParts, assignMaterials, assignTextures, buildDecalModels, combineDecals, importDecals };

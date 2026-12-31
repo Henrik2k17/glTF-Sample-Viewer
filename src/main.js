@@ -16,7 +16,7 @@ import {
     getMaterialTextureSlots,
     getMaterialUsage,
 } from "./logic/materials.js";
-import { buildMaterialEditor, colorToHex, hexToLinear } from "./logic/msfs_material_editor.js";
+import { buildMaterialEditor, changedKeys, setMaterialParam, setMaterialTexture } from "./logic/msfs_material_editor.js";
 import { detectMaterialType, readMaterial, writeMaterial, setMaterialType } from "./logic/msfs_material_model.js";
 import { xplaneAnimationDrivers } from "./logic/xplane_datarefs.js";
 import { materialForSource, replaceMaterialsInText, downloadText, writeFilesToDirectory } from "./logic/material_save.js";
@@ -169,6 +169,7 @@ export default async () => {
     // Decal Livery tab
     let decalFiles = []; // see importDecals
     let decalData = undefined; // their content, see combineDecals
+    let decalPreview = undefined; // { materials: of the decals it was built with, added: see buildDecalModels }
 
     state.renderingParameters.useDirectionalLightsWithDisabledIBL = true;
     // MSFS assets have no behaviour graphs (KHR_interactivity); the physics engine
@@ -2559,8 +2560,8 @@ export default async () => {
                 doc = { model: materialModel(index), original: materialModel(index), changed: new Set() };
                 materialDocs.set(index, doc);
             }
-            edit(doc.model, doc.changed);
-            forgetUndoneEdits(doc);
+            edit(doc.model);
+            doc.changed = changedKeys(doc.model, doc.original);
             await view.replaceMaterial(state, index, writeMaterial(doc.model));
             materialUsage = getMaterialUsage(state.gltf);
             refreshMaterialType(index);
@@ -2574,81 +2575,13 @@ export default async () => {
         });
     }
 
-    const ColorParams = new Set(["baseColor", "emissive", "SSSColor"]);
-
-    // An edit set back to the loaded value is no change any more (no green mark, not saved).
-    // Numbers count as equal at the editor's 3 shown decimals (glass width: shown in mm),
-    // colours as the #rrggbb of the color picker.
-    function sameEditValue(key, a, b) {
-        if (ColorParams.has(key) && Array.isArray(a) && Array.isArray(b)) {
-            return colorToHex(a) === colorToHex(b) && sameEditValue("", a[3], b[3]);
-        }
-        if (typeof a === "number" && typeof b === "number") {
-            return Math.abs(a - b) <= (key === "glassWidth" ? 0.0000005 : 0.0005);
-        }
-        if (Array.isArray(a) && Array.isArray(b)) {
-            return a.length === b.length && a.every((value, i) => sameEditValue("", value, b[i]));
-        }
-        if (a !== null && b !== null && typeof a === "object" && typeof b === "object") {
-            const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-            return [...keys].every((name) => sameEditValue("", a[name], b[name]));
-        }
-        return a === b;
-    }
-    function forgetUndoneEdits(doc) {
-        for (const key of [...doc.changed]) {
-            let same;
-            if (key === "type") {
-                same = doc.model.type === doc.original.type;
-            } else if (key.startsWith("texture:")) {
-                const slot = key.substring("texture:".length);
-                same = sameEditValue("", doc.model.textures[slot], doc.original.textures[slot]);
-            } else {
-                same = sameEditValue(key, doc.model.params[key], doc.original.params[key]);
-            }
-            if (same) {
-                doc.changed.delete(key);
-            }
-        }
-    }
-    app.materialParamChanged.subscribe(({ param, value }) => {
-        editSelectedMaterial((model, changed) => {
-            if (param === "baseColorAlpha") {
-                model.params.baseColor = [...model.params.baseColor.slice(0, 3), value];
-                changed.add("baseColor");
-                return;
-            }
-            if (ColorParams.has(param)) {
-                const rgb = hexToLinear(value);
-                const old = model.params[param];
-                model.params[param] = old.length > 3 ? [...rgb, ...old.slice(3)] : rgb;
-            } else if (param === "glassWidth") {
-                model.params.glassWidth = value / 1000; // shown in millimeters
-            } else {
-                model.params[param] = value;
-            }
-            changed.add(param);
-        });
-    });
-    app.materialTypeChanged.subscribe((type) => {
-        editSelectedMaterial((model, changed) => {
-            changed.add("type");
-            setMaterialType(model, type).forEach((param) => changed.add(param));
-        });
-    });
-    app.materialTextureAssigned.subscribe(({ slot, textureIndex }) => {
-        editSelectedMaterial((model, changed) => {
-            if (textureIndex === undefined || textureIndex === "" || textureIndex === null) {
-                delete model.textures[slot];
-            } else {
-                const kept = model.textures[slot];
-                // the UV2 occlusion map uses texture coordinates 1 (see the exporter)
-                model.textures[slot] = { ...(kept ?? {}), index: Number(textureIndex), texCoord: slot === "Occlusion" ? 1 : (kept?.texCoord ?? 0) };
-                if (model.textures[slot].texCoord === 0) delete model.textures[slot].texCoord;
-            }
-            changed.add(`texture:${slot}`);
-        });
-    });
+    app.materialParamChanged.subscribe(({ param, value }) =>
+        editSelectedMaterial((model) => setMaterialParam(model, param, value))
+    );
+    app.materialTypeChanged.subscribe((type) => editSelectedMaterial((model) => setMaterialType(model, type)));
+    app.materialTextureAssigned.subscribe(({ slot, textureIndex }) =>
+        editSelectedMaterial((model) => setMaterialTexture(model, slot, textureIndex))
+    );
 
     // Saving: the edited materials into their files, diff based (materialForSource)
     async function readModelFile(path) {
@@ -2975,6 +2908,7 @@ export default async () => {
     function resetDecals() {
         decalFiles = [];
         decalData = undefined;
+        decalPreview = undefined;
         app.decals = undefined;
         app.decalStatus = "";
     }
@@ -2988,7 +2922,7 @@ export default async () => {
         return livery?.isPreview ? livery.base : livery;
     }
     /** The files for the livery's folder, see buildDecalModels. */
-    async function buildDecals(base, options = {}) {
+    async function buildDecals(base) {
         const { materials, assigned, lift } = app.decals;
         return await buildDecalModels(decalData, {
             materials,
@@ -2996,8 +2930,7 @@ export default async () => {
             lift: lift / 1000,
             files: msfsPackage.presetFiles,
             aircraft: aircraftParts(msfsPackage.nodes, msfsPackage.byId),
-            base,
-            ...options
+            base
         });
     }
     /** Runs an action of the tab, which shows its progress and result there. */
@@ -3069,7 +3002,53 @@ export default async () => {
     app.decalsChanged.subscribe((change) => {
         app.decals = { ...app.decals, ...change };
         app.decalStatus = "";
+        if (change.materials !== undefined && msfsPackage.livery?.isPreview) {
+            updateDecalPreview();
+        }
     });
+    /** Shows edits of the materials of ready-made decals, unless they need other textures. */
+    function updateDecalPreview() {
+        const texturesOf = ({ model }) => JSON.stringify(Object.entries(model.textures).sort());
+        for (const material of app.decals.materials.filter(({ model }) => model !== undefined)) {
+            const built = decalPreview?.materials.get(material.id);
+            if (built === undefined || built.shown === material.model) {
+                continue;
+            }
+            const usesNewFile = Object.values(material.model.textures).some(
+                ({ index }) => material.files[index] !== built.files[index]
+            );
+            if (usesNewFile || texturesOf(material) !== texturesOf(built)) {
+                app.decalStatus = 'Choose "Show on the aircraft" again to see the changed textures.';
+                continue;
+            }
+            built.shown = material.model;
+            const places = decalPreview.added.filter(({ id }) => id === material.id);
+            const isPlace = (source) =>
+                places.some(({ path, index }) => index === source?.index && source.path.endsWith(`/${PreviewFolder}/${path}`));
+            const { gltf } = state;
+            materialEditQueue = materialEditQueue.then(async () => {
+                for (const [index, loaded] of (gltf.sourceMaterialsJson ?? []).entries()) {
+                    if (gltf !== state.gltf || !isPlace(loaded.extras?.msfsSource)) {
+                        continue;
+                    }
+                    const { name, extras } = loaded;
+                    const { textures } = readMaterial(loaded);
+                    const json = writeMaterial({ ...material.model, name, extras, textures });
+                    gltf.sourceMaterialsJson[index] = json; // what the Materials tab starts from
+                    materialDocs.delete(index);
+                    await view.replaceMaterial(state, index, json);
+                    refreshMaterialType(index);
+                    if (app.materialsSelected === index) {
+                        refreshMaterialDetails();
+                    }
+                }
+                redraw = true;
+            }).catch((error) => {
+                console.error("Updating the decal preview failed", error);
+                app.error(`Updating the preview failed: ${error?.message ?? error}`);
+            });
+        }
+    }
     app.decalTexturesChosen.subscribe(({ id, files }) => {
         const assigned = assignTextures(app.decals.tiles, files);
         app.decals = {
@@ -3106,7 +3085,8 @@ export default async () => {
         runDecalAction("Building the models…", async () => {
             const { preset, presetFiles: files } = msfsPackage;
             const base = baseLivery();
-            const { contents, names } = await buildDecals(base, { compiledTextures: false });
+            const { materials } = app.decals;
+            const { contents, names, added } = await buildDecals(base);
             if (preset !== msfsPackage.preset) {
                 return "";
             }
@@ -3118,6 +3098,10 @@ export default async () => {
                 [...contents].map(([path, content]) => [path, new File([content], path.split("/").pop())])
             );
             msfsPackage.previewBase = base;
+            decalPreview = {
+                materials: new Map(materials.map((one) => [one.id, { ...one, shown: one.model }])),
+                added
+            };
             app.selectedPackageLivery = id;
             await loadPreset(app.loadedPackagePreset);
             if (msfsPackage.livery?.id !== id) {

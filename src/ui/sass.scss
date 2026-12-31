@@ -1564,6 +1564,10 @@ $checker: repeating-conic-gradient(#555 0% 25%, #3a3a3a 0% 50%) 50% / 12px 12px;
         cursor: pointer;
     }
 }
+.decalPicture {
+    width: 30px;
+    height: 30px;
+}
 .decalCount {
     flex: none;
     font-size: 12px;
@@ -1729,7 +1733,7 @@ $checker: repeating-conic-gradient(#555 0% 25%, #3a3a3a 0% 50%) 50% / 12px 12px;
 // ---------------------------------------------------------------------------------------------
 // Materials tab: material editor in the style of the MSFS 2024 material in 3ds Max
 // (rollouts, group boxes, spinners, texture slot buttons).
-.materialsWide .tab-content {
+.materialsWide .tab-content { // also the Decal Livery tab, which has the editor too
     min-width: 420px;
 }
 .maxEditor {

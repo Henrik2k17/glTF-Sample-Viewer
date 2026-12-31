@@ -126,7 +126,7 @@
                     <b-tabs id="tabsContainer" 
                         vertical position="is-right" 
                         v-model="activeTabIndex"
-                        v-bind:class="[tabContentHidden ? 'is-flex-wrap-nowrap hideTabs tabsContainer' : 'is-flex-wrap-nowrap tabsContainer', { materialsWide: !tabContentHidden && activeTab === 8 }]" 
+                        v-bind:class="[tabContentHidden ? 'is-flex-wrap-nowrap hideTabs tabsContainer' : 'is-flex-wrap-nowrap tabsContainer', { materialsWide: !tabContentHidden && (activeTab === 8 || activeTab === 12) }]" 
                         type="is-toggle" v-bind:animated="false">
 
                         <!-- Tab Category: Models -->
@@ -1004,101 +1004,10 @@
                                             v-on:click="materialSaveRequested.next('download')">Download</button>
                                     </div>
                                     <div class="maxEditor" v-if="materialEditor">
-                                        <div class="maxRollout">
-                                            <div class="maxRolloutHeader" v-on:click="materialRollouts.parameters = !materialRollouts.parameters">
-                                                <span class="maxTwisty">{{ materialRollouts.parameters ? '&#9662;' : '&#9656;' }}</span> Parameters
-                                                <button class="maxResetButton" v-bind:disabled="!materialEdited" title="Undo the live edits and texture switches of this material"
-                                                    v-on:click.stop="materialReset.next(materialsSelected)">Reset</button>
-                                            </div>
-                                            <div class="maxRolloutBody" v-show="materialRollouts.parameters">
-                                                <div class="maxTypeRow">
-                                                    <span class="maxLabel">Material Type:</span>
-                                                    <select class="maxSelect" v-bind:disabled="!materialEditor.msfs"
-                                                        v-bind:title="materialEditor.msfs ? 'Changes the material type like the 3ds Max material (written as the exporter would)' : 'Not an MSFS glTF'"
-                                                        v-on:change="materialTypeChanged.next($event.target.value)">
-                                                        <option v-for="type in materialEditor.types" v-bind:key="type" v-bind:value="type" v-bind:selected="type === materialEditor.type">{{ type }}</option>
-                                                    </select>
-                                                </div>
-                                                <div v-for="(section, sectionIndex) in materialEditor.sections" v-bind:key="sectionIndex"
-                                                    class="maxSection" v-bind:class="{ maxSectionColumns: section.columns.length > 1 }">
-                                                    <div v-for="(column, columnIndex) in section.columns" v-bind:key="columnIndex" class="maxColumn">
-                                                        <fieldset v-for="(group, groupIndex) in column" v-bind:key="groupIndex" class="maxGroup"
-                                                            v-bind:class="{ maxGroupPlain: group.plain, ['maxGrid' + (group.grid || 0)]: group.grid }">
-                                                            <legend v-if="group.title">{{ group.title }}</legend>
-                                                            <template v-for="(field, fieldIndex) in group.fields" v-bind:key="fieldIndex">
-                                                                <div v-if="field.kind === 'radio'" class="maxRadios" v-bind:class="{ maxDisabled: field.enabled === false, maxEdited: field.edited }">
-                                                                    <label v-for="option in field.options" v-bind:key="option" class="maxRadio">
-                                                                        <input type="radio" v-bind:disabled="field.enabled === false" v-bind:checked="field.value === option"
-                                                                            v-on:change="materialParamChanged.next({ param: field.param, value: option })"> {{ option }}
-                                                                    </label>
-                                                                </div>
-                                                                <label v-else-if="field.kind === 'check'" class="maxField maxCheck" v-bind:class="{ maxDisabled: field.enabled === false, maxEdited: field.edited }">
-                                                                    <input type="checkbox" v-bind:disabled="field.enabled === false" v-bind:checked="field.value"
-                                                                        v-on:change="materialParamChanged.next({ param: field.param, value: $event.target.checked })"> <span class="maxLabel">{{ field.label }}</span>
-                                                                </label>
-                                                                <div v-else class="maxField" v-bind:class="['maxField-' + field.kind, { maxDisabled: field.enabled === false, maxEdited: field.edited, maxInline: field.inline }]">
-                                                                    <span class="maxLabel">{{ field.label }}</span>
-                                                                    <input v-if="field.kind === 'color'" type="color" class="maxColor" v-bind:value="field.value"
-                                                                        v-bind:disabled="field.enabled === false"
-                                                                        v-on:change="materialParamChanged.next({ param: field.param, value: $event.target.value })">
-                                                                    <span v-else-if="field.kind === 'text'" class="maxText">{{ field.value }}</span>
-                                                                    <span v-else class="maxSpinner">
-                                                                        <input type="number" v-bind:step="field.step || 0.01" v-bind:value="formatMaxNumber(field)"
-                                                                            v-bind:disabled="field.enabled === false"
-                                                                            v-on:change="setMaxNumber(field, Number($event.target.value))">
-                                                                        <span class="maxSpinArrows" v-if="field.enabled !== false">
-                                                                            <button tabindex="-1" v-on:click="stepMaxNumber(field, 1)">&#9652;</button>
-                                                                            <button tabindex="-1" v-on:click="stepMaxNumber(field, -1)">&#9662;</button>
-                                                                        </span>
-                                                                    </span>
-                                                                    <span v-if="field.unit" class="maxUnit">{{ field.unit }}</span>
-                                                                </div>
-                                                            </template>
-                                                        </fieldset>
-                                                    </div>
-                                                </div>
-                                                <p v-if="materialEdited" class="maxNote">Edited (shown live; use Save to folder or Download to write it into the file).</p>
-                                            </div>
-                                        </div>
-
-                                        <div class="maxRollout">
-                                            <div class="maxRolloutHeader" v-on:click="materialRollouts.textures = !materialRollouts.textures">
-                                                <span class="maxTwisty">{{ materialRollouts.textures ? '&#9662;' : '&#9656;' }}</span> Textures
-                                            </div>
-                                            <div class="maxRolloutBody" v-show="materialRollouts.textures">
-                                                <div class="maxTextureSizes">
-                                                    Display size:
-                                                    <label v-for="size in ['small', 'medium', 'large']" v-bind:key="size" class="maxRadio">
-                                                        <input type="radio" v-bind:value="size" v-model="materialTextureSize"> {{ size }}
-                                                    </label>
-                                                </div>
-                                                <div v-for="row in materialEditor.textures" v-bind:key="row.slot" class="maxSlot"
-                                                    v-bind:class="['maxSlot-' + materialTextureSize, row.textureIndex !== undefined ? 'maxSlot-' + row.status : 'maxSlot-empty', { maxEdited: row.edited }]"
-                                                    v-bind:title="row.tooltip">
-                                                    <div v-if="row.textureIndex !== undefined && materialTextureSize !== 'small'" class="maxSlotThumb"
-                                                        v-on:click="materialTextureOpened.next({ textureIndex: row.textureIndex, label: row.label })">
-                                                        <img v-if="row.thumbnail" v-bind:src="row.thumbnail">
-                                                        <span v-else>{{ row.status === 'missing' ? '?' : '…' }}</span>
-                                                    </div>
-                                                    <div class="maxSlotText">
-                                                        <div class="maxSlotLabel">{{ row.label }}</div>
-                                                        <select class="maxSlotSelect" title="Texture in this slot (textures of this model file)"
-                                                            v-on:change="materialTextureAssigned.next({ slot: row.slot, textureIndex: $event.target.value })">
-                                                            <option value="" v-bind:selected="row.textureIndex === undefined">None</option>
-                                                            <option v-for="choice in row.choices" v-bind:key="choice.index" v-bind:value="choice.index"
-                                                                v-bind:selected="choice.index === row.textureIndex">{{ choice.label }}</option>
-                                                        </select>
-                                                    </div>
-                                                    <template v-if="row.textureIndex !== undefined">
-                                                        <span class="materialStatus" v-bind:class="'materialStatus-' + row.status"
-                                                            v-bind:title="{ ok: 'Used for rendering', off: 'Switched off: rendered as if absent', missing: 'The image could not be loaded', unused: 'Loaded, but this viewer does not render it' }[row.status]">{{ row.status }}</span>
-                                                        <input v-if="row.viewerId && (row.status === 'ok' || row.status === 'off')" type="checkbox" class="maxSlotToggle"
-                                                            title="Switch the texture off to see the material without it (view only)" v-bind:checked="row.status === 'ok'"
-                                                            v-on:change="materialTextureToggled.next({ id: row.viewerId, enabled: $event.target.checked })">
-                                                    </template>
-                                                </div>
-                                            </div>
-                                        </div>
+                                        <material-editor v-bind:editor="materialEditor" v-bind:edited="materialEdited" v-bind:rollouts="materialRollouts"
+                                            v-model:texture-size="materialTextureSize" note="Edited (shown live; use Save to folder or Download to write it into the file)."
+                                            v-on:param="materialParamChanged.next($event)" v-on:type="materialTypeChanged.next($event)" v-on:texture="materialTextureAssigned.next($event)"
+                                            v-on:open="materialTextureOpened.next($event)" v-on:toggle="materialTextureToggled.next($event)" v-on:reset="materialReset.next(materialsSelected)"></material-editor>
 
                                         <div class="maxRollout">
                                             <div class="maxRolloutHeader" v-on:click="materialRollouts.info = !materialRollouts.info">
