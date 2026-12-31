@@ -968,6 +968,30 @@ input:invalid {
     margin-bottom: 0.5em;
     .input { flex: 1; min-width: 0; }
 }
+.recentPackages {
+    margin-bottom: 1em;
+    summary {
+        margin-bottom: 0.4em;
+        font-size: 13px;
+        cursor: pointer;
+    }
+}
+.recentPackage {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    &:hover .recentPackageName { text-decoration: underline; }
+    &:focus-visible { outline: 2px solid #f2f2f2; }
+}
+.recentPackageName { overflow-wrap: anywhere; }
 .packagePresetRow {
     // the panel is narrow: full-width dropdown, Load button below it
     display: flex;

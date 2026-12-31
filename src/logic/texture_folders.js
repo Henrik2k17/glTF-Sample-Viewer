@@ -1,41 +1,17 @@
 import { ResourceLoaderUtils } from "@khronosgroup/gltf-viewer";
+import { dbAccess } from "./handle_store.js";
 
 // Texture lookup folders: local folders (File System Access API) searched, in list order, for
 // textures a model references but that were neither dropped with it nor fetchable. Exporters
 // such as the MSFS one point textures outside the model folder ("../../texture/x.png").
 // Folder handles are kept in IndexedDB; the browser asks again for read access each session.
 
-const DbName = "gltf-sample-viewer";
-const StoreName = "textureFolders";
 const ListKey = "list";
 
 const ImageExtensions = new Set(["png", "jpg", "jpeg", "webp", "ktx2", "ktx", "dds", "tga", "tif", "tiff"]);
 // Folders that never hold source textures but can be huge
 const SkippedFolders = new Set([".git", "node_modules", "_packagescache", "__pycache__"]);
 const MaxIndexedFiles = 200000;
-
-function openDb() {
-    return new Promise((resolve, reject) => {
-        const request = indexedDB.open(DbName, 1);
-        request.onupgradeneeded = () => request.result.createObjectStore(StoreName);
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-    });
-}
-
-async function dbAccess(mode, action) {
-    const db = await openDb();
-    try {
-        return await new Promise((resolve, reject) => {
-            const transaction = db.transaction(StoreName, mode);
-            const request = action(transaction.objectStore(StoreName));
-            transaction.oncomplete = () => resolve(request?.result);
-            transaction.onerror = () => reject(transaction.error);
-        });
-    } finally {
-        db.close();
-    }
-}
 
 class TextureFolders {
     /**

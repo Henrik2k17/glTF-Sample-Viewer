@@ -310,6 +310,9 @@ const appCreated = createApp({
             packageUrl: "",
             packageOpenUrl: new Subject(),
             packageOpenFolder: new Subject(),
+            packageOpenRecent: new Subject(), // entry of recentPackages
+            packageRemoveRecent: new Subject(), // entry of recentPackages
+            recentPackages: [], // see logic/recent_packages.js
             packageLoadPreset: new Subject(),
             packageLiveryChanged: new Subject(),
             packageTextureFoldersFirstChanged: new Subject(),

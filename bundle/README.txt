@@ -25,6 +25,7 @@ Documents\Adobe\Adobe Substance 3D Painter\python\plugins.
    while you use it. Use Chrome or Edge: if another browser opens, copy the address into one of them.
 2. On the Models tab, switch to "MSFS package", choose "Open folder..." and select the package (the
    folder with layout.json). Choose a preset, press Load, and choose a livery if there are any.
+   The last five packages are listed at the top of the tab; Chrome and Edge may ask for access again.
    For a single model, drop the folder with its .gltf, .bin and textures onto the view.
 3. Untick the parts you don't want to paint. Fewer parts make Painter faster.
 4. On the Liveries tab, under "Export for Substance Painter", choose "UDIMs and export...". Combine materials into UDIMs

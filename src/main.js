@@ -24,6 +24,7 @@ import { buildMsfsAnimationEntries, findAnimationsForNode, getAnimatedTargets, i
 import { summarizeValidation } from "./logic/validation_summary.js";
 import { TextureFolders } from "./logic/texture_folders.js";
 import { BehaviorDefs } from "./logic/behavior_defs.js";
+import { RecentPackages } from "./logic/recent_packages.js";
 import { PerfOverlay } from "./logic/perf_overlay.js";
 import {
     PackageFiles,
@@ -738,9 +739,13 @@ export default async () => {
     // (logic/msfs_package.js) and loaded like any other model. State: msfsPackage (top).
     app.loadModeChanged.subscribe((mode) => (app.loadMode = mode));
 
+    // frozen: Vue must not wrap the folder handles
+    const recentPackages = new RecentPackages((list) => (app.recentPackages = Object.freeze(list.map(Object.freeze))));
+    recentPackages.restore();
+
     // Lists the presets; one is loaded when the user clicks Load, or right away for a ?preset=
-    // URL parameter (autoLoad).
-    async function openPackages(load, sourceLabel, autoLoad = false) {
+    // URL parameter (autoLoad). origin: { url } or { handle } to open it again, may be a promise.
+    async function openPackages(load, sourceLabel, origin, autoLoad = false) {
         textureExport?.abort(); // its files may be gone
         const generation = ++msfsPackage.loading;
         app.packageError = "";
@@ -799,6 +804,7 @@ export default async () => {
                     "A SimObject has presets/<author>/<preset>/config/ or an aircraft.cfg or sim.cfg.";
                 return;
             }
+            rememberPackage(sourceLabel, presets, origin);
             const wanted = autoLoad ? (new URLSearchParams(window.location.search).get("preset") ?? "").toLowerCase() : "";
             const wantedPreset = presets.find(
                 (entry) => wanted !== "" && (entry.name.toLowerCase() === wanted || entry.title.toLowerCase() === wanted)
@@ -814,6 +820,25 @@ export default async () => {
             console.error("Opening the package failed", error);
             app.packageStatus = "";
             app.packageError = error?.message ?? String(error);
+        }
+    }
+
+    async function rememberPackage(name, presets, origin) {
+        try {
+            const { url, handle } = (await origin) ?? {};
+            if (url === undefined && handle === undefined) {
+                return;
+            }
+            const objects = [...new Set(presets.map(({ group }) => group.split(" › ").pop()))]; // without the package
+            const more = objects.length > 2 ? ` and ${objects.length - 2} more` : "";
+            const root = url?.replace(/(\/|\/layout\.json)+$/i, ""); // the same for all ways to write it
+            await recentPackages.add({
+                name: root?.split("/").pop() || name,
+                detail: objects.slice(0, 2).join(", ") + more,
+                ...(url === undefined ? { handle } : { url: `${root}/` })
+            });
+        } catch (error) {
+            console.warn("The package can't be listed as recent", error);
         }
     }
 
@@ -2112,36 +2137,62 @@ export default async () => {
             app.packageLiveryChanged.next(available[0].id);
         }
     }
+    function openPackageUrl(url) {
+        msfsPackage.scannedCount = undefined;
+        msfsPackage.scannedFiles = undefined;
+        releaseVirtualFiles();
+        openPackages(() => PackageFiles.fromUrl(url), url, { url });
+    }
+    function openPackageFolder(handle) {
+        releaseVirtualFiles();
+        openPackages(async () => {
+            const entries = await scanDirectory(handle, (count) => {
+                app.packageStatus = `Listing files… ${count}`;
+            });
+            msfsPackage.scannedCount = entries.length;
+            msfsPackage.scannedFiles = entries.map(([path]) => path);
+            msfsPackage.cfgBlocked = entries.cfgHidden && entries.cfgProbed === 0;
+            if (entries.length === 0 && entries.failedFolders.length > 0) {
+                throw new Error(`The folder ${handle.name} can't be read. It may have been moved, renamed or deleted.`);
+            }
+            if (entries.failedFolders.length > 0) {
+                app.warn(
+                    `${entries.failedFolders.length} folders could not be read: ${entries.failedFolders.slice(0, 3).join("; ")}`
+                );
+            }
+            return PackageFiles.fromFiles(entries, handle.name);
+        }, handle.name, { handle });
+    }
     app.packageOpenUrl.subscribe((url) => {
-        url = url.trim();
-        if (url !== "") {
-            msfsPackage.scannedCount = undefined;
-            msfsPackage.scannedFiles = undefined;
-            releaseVirtualFiles();
-            openPackages(() => PackageFiles.fromUrl(url), url);
+        if (url.trim() !== "") {
+            openPackageUrl(url.trim());
         }
     });
+    // The browser may ask for access again, which needs the click's user activation: no await
+    // before it.
+    app.packageOpenRecent.subscribe(async ({ name, url, handle }) => {
+        app.loadMode = "package";
+        if (url !== undefined) {
+            app.packageUrl = url;
+            openPackageUrl(url);
+            return;
+        }
+        try {
+            if ((await handle.requestPermission({ mode: "read" })) === "granted") {
+                openPackageFolder(handle);
+            } else {
+                app.packageError = `The browser may not read the folder ${name}. Click it again and allow access.`;
+            }
+        } catch (error) {
+            app.packageError = `The folder ${name} could not be opened: ${error?.message ?? error}`;
+        }
+    });
+    app.packageRemoveRecent.subscribe((entry) => recentPackages.remove(entry));
     // The folder picker needs the click's user activation: no await before it.
     app.packageOpenFolder.subscribe(() => {
         const picked = window.showDirectoryPicker({ id: "msfsPackage", mode: "read" });
         picked.then(
-            (handle) => {
-                releaseVirtualFiles();
-                openPackages(async () => {
-                    const entries = await scanDirectory(handle, (count) => {
-                        app.packageStatus = `Listing files… ${count}`;
-                    });
-                    msfsPackage.scannedCount = entries.length;
-                    msfsPackage.scannedFiles = entries.map(([path]) => path);
-                    msfsPackage.cfgBlocked = entries.cfgHidden && entries.cfgProbed === 0;
-                    if (entries.failedFolders.length > 0) {
-                        app.warn(
-                            `${entries.failedFolders.length} folders could not be read: ${entries.failedFolders.slice(0, 3).join("; ")}`
-                        );
-                    }
-                    return PackageFiles.fromFiles(entries, handle.name);
-                }, handle.name);
-            },
+            openPackageFolder,
             (error) => {
                 if (error?.name !== "AbortError") {
                     app.packageError = `The folder could not be opened: ${error?.message ?? error}`;
@@ -2156,14 +2207,14 @@ export default async () => {
         msfsPackage.scannedFiles = entries.map(([path]) => path);
         msfsPackage.cfgBlocked = false;
         releaseVirtualFiles();
-        openPackages(async () => PackageFiles.fromFiles(entries, top), top);
+        openPackages(async () => PackageFiles.fromFiles(entries, top), top, files.folder?.then((handle) => ({ handle })));
     });
     {
         const packageParam = new URLSearchParams(window.location.search).get("package");
         if (packageParam !== null) {
             app.loadMode = "package";
             app.packageUrl = packageParam;
-            openPackages(() => PackageFiles.fromUrl(packageParam), packageParam, true);
+            openPackages(() => PackageFiles.fromUrl(packageParam), packageParam, { url: packageParam }, true);
         }
     }
 

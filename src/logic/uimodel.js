@@ -271,7 +271,17 @@ class UIModel {
 
 /** Skips files and folders that can't be read. The library stops at the first one, without a result. */
 class Dropzone extends SimpleDropzone {
+    _onDrop(event) {
+        // A dropped folder's handle, to open it again later; only available during the event
+        const items = [...(event.dataTransfer?.items ?? [])];
+        const isFolder = items.length === 1 && items[0].webkitGetAsEntry?.()?.isDirectory;
+        this.folder = isFolder ? items[0].getAsFileSystemHandle?.() : undefined;
+        this.folder?.catch(() => {}); // reported where it is used
+        super._onDrop(event);
+    }
+
     async _loadNextEntry(files, entries) {
+        const { folder } = this;
         const failed = [];
         const queue = [...entries];
         while (queue.length > 0) {
@@ -291,7 +301,7 @@ class Dropzone extends SimpleDropzone {
                 failed.push(entry.fullPath);
             }
         }
-        this._emit("drop", { files, failed });
+        this._emit("drop", { files, failed, folder });
     }
 }
 
@@ -300,7 +310,7 @@ const getInputObservables = (inputElement, app) => {
 
     const droppedFiles = new Observable((subscriber) => {
         const dropZone = new Dropzone(inputElement, inputElement);
-        dropZone.on("drop", ({ files, failed = [] }) => {
+        dropZone.on("drop", ({ files, failed = [], folder }) => {
             app.showDropDownOverlay = false;
             if (failed.length > 0) {
                 console.info("Dropped files that can't be read:", failed);
@@ -314,7 +324,8 @@ const getInputObservables = (inputElement, app) => {
                     10000
                 );
             }
-            subscriber.next(Array.from(files.entries()));
+            // folder: promise of its handle
+            subscriber.next(Object.assign(Array.from(files.entries()), { folder }));
         });
         dropZone.on("droperror", () => {
             app.showDropDownOverlay = false;

@@ -3,32 +3,9 @@
 // finds them in its own files; the viewer needs the folder once (File System Access API, the
 // handle is kept in IndexedDB next to the texture folders) or a URL (?behaviorDefs=).
 
-const DbName = "gltf-sample-viewer";
-const StoreName = "textureFolders"; // the viewer's one store (see texture_folders.js)
+import { dbAccess } from "./handle_store.js";
+
 const HandleKey = "behaviorDefs";
-
-function openDb() {
-    return new Promise((resolve, reject) => {
-        const request = indexedDB.open(DbName, 1);
-        request.onupgradeneeded = () => request.result.createObjectStore(StoreName);
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-    });
-}
-
-async function dbAccess(mode, action) {
-    const db = await openDb();
-    try {
-        return await new Promise((resolve, reject) => {
-            const transaction = db.transaction(StoreName, mode);
-            const request = action(transaction.objectStore(StoreName));
-            transaction.oncomplete = () => resolve(request?.result);
-            transaction.onerror = () => reject(transaction.error);
-        });
-    } finally {
-        db.close();
-    }
-}
 
 class BehaviorDefs {
     /** @param {function} onChange called with the UI state when it changes */

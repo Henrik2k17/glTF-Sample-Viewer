@@ -160,6 +160,17 @@
                                     <button class="button is-small" v-bind:class="{ 'is-selected': loadMode === 'package' }"
                                         v-on:click="loadModeChanged.next('package')">MSFS package</button>
                                 </div>
+                                <details class="recentPackages" v-if="recentPackages.length > 0" v-bind:open="packageSource === ''">
+                                    <summary>Recent packages</summary>
+                                    <div v-for="(entry, index) in recentPackages" v-bind:key="index" class="textureFolderRow">
+                                        <button class="recentPackage" v-bind:title="entry.url ?? 'Folder ' + entry.name" v-on:click="packageOpenRecent.next(entry)">
+                                            <span class="recentPackageName">{{ entry.name }}</span>
+                                            <span class="painterTexture">{{ entry.detail }}</span>
+                                        </button>
+                                        <button class="button is-small textureFolderBtn" title="Remove from this list" v-bind:aria-label="'Remove ' + entry.name + ' from the recent packages'"
+                                            v-on:click="packageRemoveRecent.next(entry)">&#10005;</button>
+                                    </div>
+                                </details>
                                 <p class="packageInfo" v-if="loadMode === 'single'">
                                     Drop a .gltf or .glb (with its files) onto the view, or open one with ?model=&lt;url&gt;.
                                 </p>
