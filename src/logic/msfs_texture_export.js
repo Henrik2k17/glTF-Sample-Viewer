@@ -116,7 +116,8 @@ async function writeFile(root, path, content) {
 }
 
 /**
- * Turns compiled textures back into source images with their settings.
+ * Turns compiled textures back into source images with their settings. Those that are source
+ * images already are copied.
  * @param {object} options
  * @param {PackageFiles} options.files
  * @param {Map<string, string>} options.images the .ktx2 files to convert -> path of the image to
@@ -134,7 +135,17 @@ async function writeFile(root, path, content) {
 async function convertTextures({ files, images, usage, convert, parallel, onProgress, signal, write }) {
     const problems = [];
     const exported = [];
+    const copySource = async (path, image) => {
+        await write(image, await (await files.read(path)).blob());
+        if (files.has(`${path}.xml`)) {
+            await write(`${image}.xml`, await files.text(`${path}.xml`));
+        }
+        exported.push(path);
+    };
     const convertTexture = async (path, image) => {
+        if (!CompiledTexture.test(path)) {
+            return await copySource(path, image);
+        }
         let texture;
         let settings; // [file name suffix, text]
         try {

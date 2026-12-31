@@ -20,6 +20,8 @@ import { sanitizeBehaviorXml } from "./msfs_behavior_templates.js";
 
 const VirtualPrefix = "/__msfs_package__/";
 const ConfigArchive = "minimal.fsarchive";
+const CompiledTexture = /\.ktx2$/i;
+const SourceTexture = /^texture[^/]*\/.+\.(png|tiff?|tga|jpe?g)$/i; // path in a livery's folder
 
 /** Normalizes a package path: forward slashes, no "." or ".." segments, no leading slash. */
 function normalizePath(path) {
@@ -1234,9 +1236,10 @@ async function findLiveries(preset, items) {
  * several of them, or a folder inside one (down to the livery itself).
  * @param {object} preset any preset of the aircraft
  * @param {Array<[string, File]>} entries paths starting with the picked folder's name
- * @returns {{added: string[], unbuilt: string[], otherAircraft: string[]}} added: ids as in
- *   findLiveries; unbuilt: names of those whose textures aren't compiled; otherAircraft: names of
- *   the SimObjects of liveries left out
+ * @returns {{added: string[], unbuilt: string[], builtInstead: string[], otherAircraft: string[]}}
+ *   added: ids as in findLiveries; unbuilt: names of those shown from their sources (an SDK
+ *   project's PackageSources); builtInstead: names of those whose sources were left out, because
+ *   the built livery is there too; otherAircraft: names of the SimObjects of liveries left out
  */
 function addLiveries({ files, simObject }, entries) {
     entries = entries.map(([path, file]) => [normalizePath(path), file]);
@@ -1284,20 +1287,26 @@ function addLiveries({ files, simObject }, entries) {
     }
     // An SDK project has a livery's sources and the built one: the latter is used
     const isBuilt = ({ content }) => content.some(([path]) => /\.(ktx2|dds)$/i.test(path));
+    const isUnbuilt = (livery) =>
+        !isBuilt(livery) && livery.content.some(([path]) => SourceTexture.test(path));
     const added = new Map();
+    const sources = new Set(); // lower case ids
     for (const livery of folders.values()) {
         const key = livery.id.toLowerCase();
+        if (isUnbuilt(livery)) {
+            sources.add(key);
+        }
         if (!added.has(key) || isBuilt(livery)) {
             added.set(key, livery);
         }
     }
     added.forEach(({ id, content }) => files.mount(id, content));
     options.forEach((content, folder) => files.mount(folder, content));
-    const isUnbuilt = (livery) =>
-        !isBuilt(livery) && livery.content.some(([path]) => /^texture[^/]*\/.+\.(png|tiff?|tga|psd)$/i.test(path));
+    const namesOf = (isWanted) => [...added.values()].filter(isWanted).map(({ name }) => name);
     return {
         added: [...added.values()].map(({ id }) => id),
-        unbuilt: [...added.values()].filter(isUnbuilt).map(({ name }) => name),
+        unbuilt: namesOf(isUnbuilt),
+        builtInstead: namesOf((livery) => isBuilt(livery) && sources.has(livery.id.toLowerCase())),
         otherAircraft: [...otherAircraft]
     };
 }
@@ -1547,7 +1556,11 @@ function appendGltf(merged, json, { sourcePath, textureFolders, resolvedImages, 
         if (resolved !== undefined) {
             image.uri = resolved.uri;
             image.extras = { ...image.extras, sourcePath: resolved.sourcePath };
-            return shareEntry(merged, shared, "images", `${resolved.key}|${image.mimeType ?? ""}`, image);
+            if (resolved.isUncompiled) {
+                image.extras.msfsUncompiled = true; // for the renderer, see initMsfsMaterial
+            }
+            const key = `${resolved.key}|${image.mimeType ?? ""}|${resolved.isUncompiled}`;
+            return shareEntry(merged, shared, "images", key, image);
         }
         image.bufferView = add(image.bufferView, "bufferViews");
         image.extras = { ...image.extras, sourcePath, ...(textureFolders ? { textureFolders } : {}) };
@@ -1946,6 +1959,16 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
         }
         return undefined;
     };
+    // A livery that isn't built yet has X.png where compiled models ask for X.PNG.KTX2
+    const findInLivery = (folders, name) => {
+        for (const folder of folders) {
+            const found = findByName([folder], name) ?? findByName([folder], name.replace(CompiledTexture, ""));
+            if (found !== undefined) {
+                return found;
+            }
+        }
+        return undefined;
+    };
     const resolveImages = async (json, item, gltfPath) => {
         let folders = undefined;
         const overriding = await searchFoldersOf(item, gltfPath, true);
@@ -1969,11 +1992,16 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
                     /^[a-z]+:/i.test(uri) ? undefined : files.resolve(joinPath(folderOf(gltfPath), uri));
                 const byName = async () => findByName((folders ??= await searchFoldersOf(item, gltfPath)), name);
                 const found =
-                    findByName(overriding, name) ??
+                    findInLivery(overriding, name) ??
                     (foldersFirst ? ((await byName()) ?? byUri()) : (byUri() ?? (await byName())));
                 return found === undefined
                     ? undefined
-                    : { key: found.toLowerCase(), sourcePath: files.url(found), uri: encodeURIComponent(baseName(found)) };
+                    : {
+                        key: found.toLowerCase(),
+                        sourcePath: files.url(found),
+                        uri: encodeURIComponent(baseName(found)),
+                        isUncompiled: CompiledTexture.test(name) && !CompiledTexture.test(found)
+                    };
             })
         );
     };
@@ -2309,6 +2337,7 @@ function flattenTree(items, depth = 0, rows = []) {
 }
 
 export {
+    SourceTexture,
     PackageFiles,
     addLiveries,
     assemblePreset,

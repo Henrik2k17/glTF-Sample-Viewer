@@ -6,7 +6,7 @@
 // its livery.cfg settings, its models (decals; the builder takes compiled ones as they are) and
 // the selected textures. All other textures come from the aircraft, by name.
 
-import { normalizePath, parseCfg } from "./msfs_package.js";
+import { SourceTexture, normalizePath, parseCfg } from "./msfs_package.js";
 
 const CompiledTexture = /\.ktx2$/i;
 const AircraftOptions = "LiveryConfig.cfg"; // iniBuilds: options of the aircraft per livery
@@ -91,8 +91,14 @@ async function readLiverySource({ preset, items, liveries, base, usage }) {
     );
     const modelOf = new Map(items.map((item) => [item.id, item.model]));
     const textures = new Map();
+    // of a base livery that isn't built yet: X.png instead of X.PNG.KTX2
+    const isSource = (path) =>
+        base !== undefined &&
+        path.startsWith(`${base.folder}/`) &&
+        SourceTexture.test(path.substring(base.folder.length + 1)) &&
+        !files.has(`${path}.ktx2`);
     for (const path of [
-        ...baseFiles.filter((path) => CompiledTexture.test(path)),
+        ...baseFiles.filter((path) => CompiledTexture.test(path) || isSource(path)),
         ...usage.keys()
     ]) {
         const fromBase = base !== undefined && path.startsWith(`${base.folder}/`);
@@ -101,7 +107,7 @@ async function readLiverySource({ preset, items, liveries, base, usage }) {
         const target = fromBase
             ? path.substring(base.folder.length + 1)
             : `texture/${baseName(path)}`;
-        const key = target.toLowerCase();
+        const key = target.replace(CompiledTexture, "").toLowerCase();
         const known = textures.get(key);
         if (known !== undefined) {
             known.count += known.path === path ? 0 : 1;
@@ -114,7 +120,8 @@ async function readLiverySource({ preset, items, liveries, base, usage }) {
             target: target.replace(CompiledTexture, ""),
             group: fromBase ? "Base livery" : models.has("exterior") ? "Exterior" : "Interior",
             // nothing else in the package has it, e.g. the logo of a decal model
-            needed: fromBase && !aircraftNames.has(baseName(path).toLowerCase()),
+            needed: fromBase && !aircraftNames.has(`${name}.ktx2`.toLowerCase()),
+            isSource: isSource(path),
             count: 1
         });
     }
@@ -260,7 +267,10 @@ function selectedImages(form, source) {
     return new Map(
         source.textures
             .filter(({ path }) => selected.has(path))
-            .map(({ path, target }) => {
+            .map(({ path, target, isSource }) => {
+                if (isSource) {
+                    return [path, `${root}/${target}`]; // copied
+                }
                 const tiff = /\.tiff?$/i.exec(target);
                 const extension = tiff ? tiff[0].toLowerCase() : ".png";
                 return [
@@ -274,7 +284,10 @@ function selectedImages(form, source) {
 /** Selected textures whose type can't be written, so that they get another name. */
 const renamedTextures = (form, source) =>
     source.textures
-        .filter(({ path, name }) => form.textures.includes(path) && !/\.(png|tiff?)$/i.test(name))
+        .filter(
+            ({ path, name, isSource }) =>
+                form.textures.includes(path) && !isSource && !/\.(png|tiff?)$/i.test(name)
+        )
         .map(({ name }) => name);
 
 /**

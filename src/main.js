@@ -2074,7 +2074,7 @@ export default async () => {
             return;
         }
         const folder = entries[0][0].split("/")[0];
-        const { added, unbuilt, otherAircraft } = addLiveries(preset, entries);
+        const { added, unbuilt, builtInstead, otherAircraft } = addLiveries(preset, entries);
         if (added.length === 0) {
             app.packageLiveryNote =
                 otherAircraft.length > 0
@@ -2101,7 +2101,10 @@ export default async () => {
             );
         }
         if (unbuilt.length > 0) {
-            notes.push(`Textures not built yet, so they aren't shown: ${unbuilt.join(", ")}. Choose the built package instead.`);
+            notes.push(`Not built yet, shown from the sources: ${unbuilt.join(", ")}. Add the folder again after changing files.`);
+        }
+        if (builtInstead.length > 0) {
+            notes.push(`The built version is shown of: ${builtInstead.join(", ")}. Choose the project's PackageSources folder to see the sources.`);
         }
         app.packageLiveryNote = notes.join(" ");
         if (available.length > 0) {
