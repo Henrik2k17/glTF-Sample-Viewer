@@ -1473,6 +1473,33 @@ $checker: repeating-conic-gradient(#555 0% 25%, #3a3a3a 0% 50%) 50% / 12px 12px;
     overflow-y: auto;
     margin: 0.75em 0;
 }
+.meshSelectModes {
+    flex: none;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.35em 0.75em;
+    margin-top: 0.75em;
+}
+.meshSelectHint { font-size: 12px; opacity: 0.75; }
+.meshBoxOption { display: flex; align-items: center; gap: 0.4em; }
+.segmented {
+    display: flex;
+    overflow: hidden;
+    border: 1px solid #5a5a5a;
+    border-radius: 4px;
+    button {
+        padding: 0.35em 0.9em;
+        border: none;
+        background: #303030;
+        color: #d8d8d8;
+        cursor: pointer;
+        + button { border-left: 1px solid #5a5a5a; }
+        &:hover { color: #fff; }
+        &:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+        &[aria-pressed="true"] { background: #87c540; color: #1a1a1a; font-weight: 600; }
+    }
+}
 .meshRow { cursor: pointer; }
 .meshRowSelected, .meshRowSelected:hover { background: #3d5224; }
 .meshRowRemoved .painterName { opacity: 0.6; text-decoration: line-through; }
@@ -1497,6 +1524,7 @@ $checker: repeating-conic-gradient(#555 0% 25%, #3a3a3a 0% 50%) 50% / 12px 12px;
     background: rgba(135, 197, 64, 0.15);
     pointer-events: none;
 }
+.meshBox { position: fixed; z-index: 10; }
 .uvFit {
     position: absolute;
     right: 0.5em;

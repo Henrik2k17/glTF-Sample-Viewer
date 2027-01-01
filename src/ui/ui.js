@@ -85,16 +85,23 @@ const appCreated = createApp({
             // mesh tool (ui/mesh_tool.js, logic/mesh_editor.js)
             meshNodes: [], // see MeshEditor.listNodes
             meshNodesSelected: [], // node indices
-            meshPrimitive: 0, // of the one selected node, whose islands are shown
+            meshPrimitive: 0, // of the one selected node, whose UVs are shown
             meshGeometry: undefined, // see MeshEditor.geometry
             meshTexture: undefined, // canvas with its base colour
-            meshIslandsSelected: [],
-            meshIslandsRemoved: [],
+            meshSelectMode: "node", // what a click in the view selects: node, element, island or face
+            meshBox: undefined, // while drawn in the view: { x0, y0, x1, y1 } in pixels of the page
+            meshBoxOnlyVisible: true,
+            // of the shown primitive, see MeshEditor; frozen, as Vue is slow with large sets
+            meshFacesSelected: Object.freeze(new Set()),
+            meshFacesRemoved: Object.freeze(new Set()),
+            // selected faces of all parts; parts: how many have some
+            meshFaceCounts: { removable: 0, restorable: 0, parts: 0 },
             meshNodeSelectionChanged: new Subject(), // node indices
             meshPrimitiveChanged: new Subject(),
-            meshIslandSelectionChanged: new Subject(), // islands
+            meshFaceSelectionChanged: new Subject(), // { faces, additive } of the shown primitive
+            meshFacesInverted: new Subject(),
             meshNodesEdited: new Subject(), // { nodes, removed }
-            meshIslandsEdited: new Subject(), // { islands, removed }
+            meshFacesEdited: new Subject(), // { removed }: the selected faces
             painterUdimsChanged: new Subject(),
             painterTexturesRequested: new Subject(), // names of materials in painterSummary
             painterTexturesAvailable: false, // the model is a package, whose textures can be exported

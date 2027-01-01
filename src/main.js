@@ -702,7 +702,8 @@ export default async () => {
 
     listenForRedraw(gltfLoaded);
 
-    uiModel.selection.subscribe((selection) => {
+    /** Picks what is at a place of the view, for state.selectionCallback. */
+    function pickAt(selection) {
         const devicePixelRatio = window.devicePixelRatio || 1;
         state.selectionPositions[0].x = Math.floor(selection.x * devicePixelRatio);
         state.selectionPositions[0].y = Math.floor(selection.y * devicePixelRatio);
@@ -710,7 +711,8 @@ export default async () => {
         selectionAdditive = selection.additive === true;
         selectionHide = selection.hide === true;
         selectionButton = selection.button ?? 0;
-    });
+    }
+    uiModel.selection.subscribe(pickAt);
     listenForRedraw(uiModel.selection);
 
     uiModel.moveSelection.subscribe((selection) => {
@@ -1980,6 +1982,9 @@ export default async () => {
     // and the release events on mouse up (LeftRelease, Unlock), like in the sim. Knobs that
     // keep turning while held do that in their update code.
     uiModel.inputHooks.pointerDown = (event) => {
+        if (app.meshToolOpen) {
+            return pressMeshBox(event);
+        }
         const entry = behavior.hovered;
         if (!behaviorInteractActive() || entry === undefined || behavior.held !== undefined) {
             return false;
@@ -1998,6 +2003,10 @@ export default async () => {
         return true;
     };
     uiModel.inputHooks.pointerMove = (event) => {
+        if (app.meshBox !== undefined) {
+            app.meshBox = { ...app.meshBox, x1: event.clientX, y1: event.clientY };
+            return;
+        }
         const held = behavior.held;
         if (held === undefined || !held.drag || behavior.data?.interactions[held.entry.id] !== held.entry) {
             return;
@@ -2005,6 +2014,10 @@ export default async () => {
         runInteraction(held.entry, ["LeftDrag"], heldMouse(held, event));
     };
     uiModel.inputHooks.pointerUp = (event) => {
+        if (app.meshBox !== undefined) {
+            releaseMeshBox();
+            return;
+        }
         const held = behavior.held;
         behavior.held = undefined;
         if (held === undefined || behavior.data?.interactions[held.entry.id] !== held.entry) {
@@ -3894,35 +3907,78 @@ export default async () => {
         app.meshNodes = Object.freeze(meshEditor.listNodes(nodeTitle));
     }
 
-    /** What the view tints: the selected nodes, or the outlines of the selected islands. */
+    // Selected faces: "node/primitive" -> { node, primitive, faces: Set }; nodes are selected
+    // one at a time then, app.meshNodesSelected is the last one
+    const selectedFaces = new Map();
+    // Whether the nodes themselves are selected, or only shown because of their faces
+    let wholeNodesSelected = false;
+
+    const MaxOutlinedFaces = 1e6; // 72 bytes each
+
+    /** What the view shows of the selection: tinted nodes, or the outlines of selected faces. */
     function refreshMeshHighlight() {
-        const islands = app.meshIslandsSelected;
-        const showsIslands = app.meshToolOpen && islands.length > 0;
-        highlights.meshNodes = new Set(showsIslands ? [] : app.meshNodesSelected);
-        state.overlayLines = showsIslands
-            ? [
-                  {
-                      color: [0.55, 1, 0.1],
-                      positions: meshEditor.outline(app.meshNodesSelected[0], app.meshPrimitive, islands)
-                  }
-              ]
+        const entries = [...selectedFaces.values()];
+        const isOutlined = entries.reduce((sum, { faces }) => sum + faces.size, 0) <= MaxOutlinedFaces;
+        const tinted = isOutlined ? [] : entries.map(({ node }) => node);
+        highlights.meshNodes = new Set(wholeNodesSelected ? app.meshNodesSelected : tinted);
+        state.overlayLines = app.meshToolOpen && isOutlined
+            ? entries.map(({ node, primitive, faces }) => ({
+                  color: [0.55, 1, 0.1],
+                  positions: meshEditor.outline(node, primitive, faces)
+              }))
             : [];
         refreshHighlights();
     }
 
-    function selectMeshIslands(islands) {
-        app.meshIslandsSelected = islands;
+    function refreshMeshFaces() {
+        const [node] = app.meshNodesSelected;
+        const removed = app.meshGeometry && meshEditor.facesRemoved(node, app.meshPrimitive);
+        app.meshFacesSelected = Object.freeze(new Set(selectedFaces.get(`${node}/${app.meshPrimitive}`)?.faces));
+        app.meshFacesRemoved = Object.freeze(new Set(removed));
+        const counts = { removable: 0, restorable: 0, parts: selectedFaces.size };
+        for (const { node, primitive, faces } of selectedFaces.values()) {
+            const removed = meshEditor.facesRemoved(node, primitive);
+            faces.forEach((face) => (removed.has(face) ? counts.restorable++ : counts.removable++));
+        }
+        app.meshFaceCounts = counts;
         refreshMeshHighlight();
     }
 
-    function showMeshPrimitive(primitiveIndex) {
-        const [node] = app.meshNodesSelected;
-        app.meshPrimitive = primitiveIndex;
+    /**
+     * Selects faces; additive: deselects them if all of them are selected.
+     * @param {{node: number, primitive: number, faces: number[]}[]} parts
+     */
+    function selectMeshFaces(parts, additive) {
+        wholeNodesSelected = false;
+        if (!additive) {
+            selectedFaces.clear();
+        }
+        const entries = parts
+            .filter(({ faces }) => faces.length > 0)
+            .map(({ node, primitive, faces }) => {
+                const key = `${node}/${primitive}`;
+                return { key, node, primitive, faces, selected: new Set(selectedFaces.get(key)?.faces) };
+            });
+        const deselect = entries.every(({ faces, selected }) => faces.every((face) => selected.has(face)));
+        for (const { key, node, primitive, faces, selected } of entries) {
+            faces.forEach((face) => (deselect ? selected.delete(face) : selected.add(face)));
+            selected.size > 0
+                ? selectedFaces.set(key, { node, primitive, faces: selected })
+                : selectedFaces.delete(key);
+        }
+        refreshMeshFaces();
+    }
+
+    /** Shows the UVs of a node's primitive; the selected faces stay selected. */
+    function showMeshPrimitive(node, primitiveIndex) {
         const geometry = meshEditor.geometry(node, primitiveIndex);
-        app.meshGeometry = geometry && Object.freeze(geometry);
-        app.meshIslandsRemoved = [...meshEditor.islandsRemoved(node, primitiveIndex)];
-        app.meshTexture = geometry && readMeshTexture(meshEditor.meshOf(node).primitives[primitiveIndex].material);
-        selectMeshIslands([]);
+        if (app.meshNodesSelected.length !== 1 || app.meshNodesSelected[0] !== node) {
+            app.meshNodesSelected = [node];
+        }
+        app.meshPrimitive = primitiveIndex;
+        app.meshGeometry = Object.freeze(geometry);
+        app.meshTexture = geometry.uvs && readMeshTexture(meshEditor.meshOf(node).primitives[primitiveIndex].material);
+        refreshMeshFaces();
     }
 
     /** The base colour as the background of the UVs, unless they are transformed. */
@@ -3954,17 +4010,18 @@ export default async () => {
         app.meshNodesSelected = nodes.filter((index) => listed.has(index));
         app.meshGeometry = undefined;
         app.meshTexture = undefined;
-        app.meshIslandsSelected = [];
-        app.meshIslandsRemoved = [];
+        selectedFaces.clear();
+        wholeNodesSelected = true;
         if (rows.length === 1 && !rows[0].removed) {
-            showMeshPrimitive(primitiveIndex ?? rows[0].parts[0].primitive);
+            showMeshPrimitive(rows[0].index, primitiveIndex ?? rows[0].parts[0].primitive);
         } else {
-            refreshMeshHighlight();
+            refreshMeshFaces();
         }
     }
 
-    /** A click selects the node, another click on it the island there. */
+    /** A click selects the node or the faces there, see app.meshSelectMode. */
     function pickMeshPart({ node, primitiveIndex, position }) {
+        document.activeElement?.blur(); // so that Delete isn't for the filter any more
         const index = node?.gltfObjectIndex;
         const selected = app.meshNodesSelected;
         if (index === undefined) {
@@ -3973,26 +4030,86 @@ export default async () => {
             }
             return;
         }
-        const isOnly = selected.length === 1 && selected[0] === index;
-        if (isOnly && (!selectionAdditive || app.meshIslandsSelected.length > 0)) {
-            const others = primitiveIndex === app.meshPrimitive && selectionAdditive ? app.meshIslandsSelected : [];
-            if (primitiveIndex !== app.meshPrimitive) {
-                showMeshPrimitive(primitiveIndex);
-            }
-            const island = meshEditor.islandAt(index, primitiveIndex, position);
-            if (island !== undefined) {
-                selectMeshIslands(
-                    others.includes(island) ? others.filter((other) => other !== island) : [...others, island]
+        if (app.meshSelectMode === "node") {
+            if (!selectionAdditive) {
+                selectMeshNodes([index], primitiveIndex);
+            } else {
+                selectMeshNodes(
+                    selected.includes(index) ? selected.filter((other) => other !== index) : [...selected, index]
                 );
             }
+        } else {
+            if (!selectionAdditive) {
+                selectedFaces.clear();
+            }
+            wholeNodesSelected = false;
+            showMeshPrimitive(index, primitiveIndex);
+            const face = meshEditor.faceAt(index, primitiveIndex, position);
+            const row = app.meshNodes.find((row) => row.index === index);
+            if (face !== undefined && row !== undefined) {
+                selectMeshFaces(meshEditor.facesWith(app.meshSelectMode, row, primitiveIndex, face), selectionAdditive);
+            }
+        }
+        if (selected[0] !== index) {
+            app.revealMeshNode(index);
+        }
+    }
+
+    // Dragging with Ctrl draws a box, app.meshBox, in CSS pixels of the page
+    function pressMeshBox({ button, ctrlKey, metaKey, clientX: x, clientY: y }) {
+        if (button !== 0 || !(ctrlKey || metaKey)) {
+            return false;
+        }
+        app.meshBox = { x0: x, y0: y, x1: x, y1: y };
+        return true;
+    }
+
+    function releaseMeshBox() {
+        const { x0, y0, x1, y1 } = app.meshBox;
+        app.meshBox = undefined;
+        if (Math.hypot(x1 - x0, y1 - y0) <= 4) {
+            pickAt({ x: x0, y: y0, additive: true }); // a click
+            redraw = true;
             return;
         }
-        if (!selectionAdditive) {
-            selectMeshNodes([index], primitiveIndex);
-        } else {
-            selectMeshNodes(selected.includes(index) ? selected.filter((other) => other !== index) : [...selected, index]);
+        const area = canvas.getBoundingClientRect();
+        const toPixels = (value, size, pixels) => Math.round(Math.min(Math.max(value / size, 0), 1) * pixels);
+        const [left, right] = [Math.min(x0, x1), Math.max(x0, x1)].map((x) =>
+            toPixels(x - area.left, area.width, canvas.width)
+        );
+        const [bottom, top] = [Math.max(y0, y1), Math.min(y0, y1)].map((y) =>
+            toPixels(area.bottom - y, area.height, canvas.height)
+        );
+        if (right > left && top > bottom) {
+            selectInMeshBox({ x: left, y: bottom, width: right - left, height: top - bottom });
         }
-        app.revealMeshNode(index);
+    }
+
+    /** Adds what is in a region of the view to the selection. */
+    function selectInMeshBox(region) {
+        document.activeElement?.blur();
+        const box = view.readViewBox(state, region, app.meshBoxOnlyVisible);
+        redraw = true;
+        const rows = app.meshNodes.filter(({ removed }) => !removed);
+        const found = meshEditor.findInBox(app.meshSelectMode, rows, box).filter(({ faces }) => faces.length > 0);
+        if (found.length === 0) {
+            return;
+        }
+        if (app.meshSelectMode === "node") {
+            const nodes = [...new Set(found.map(({ node }) => node))];
+            const selected = new Set(app.meshNodesSelected);
+            const deselect = nodes.every((node) => selected.has(node));
+            nodes.forEach((node) => (deselect ? selected.delete(node) : selected.add(node)));
+            selectMeshNodes([...selected]);
+            return;
+        }
+        const [shown] = app.meshNodesSelected;
+        if (!found.some(({ node, primitive }) => node === shown && primitive === app.meshPrimitive)) {
+            const largest = found.reduce((a, b) => (b.faces.length > a.faces.length ? b : a));
+            showMeshPrimitive(largest.node, largest.primitive);
+            app.revealMeshNode(largest.node);
+        }
+        selectMeshFaces(found, true);
     }
 
     function editMesh(edit) {
@@ -4006,8 +4123,16 @@ export default async () => {
     }
 
     app.meshNodeSelectionChanged.subscribe((nodes) => selectMeshNodes(nodes));
-    app.meshPrimitiveChanged.subscribe((primitiveIndex) => showMeshPrimitive(primitiveIndex));
-    app.meshIslandSelectionChanged.subscribe((islands) => selectMeshIslands(islands));
+    app.meshPrimitiveChanged.subscribe((primitiveIndex) => showMeshPrimitive(app.meshNodesSelected[0], primitiveIndex));
+    const ofShownPrimitive = (faces) => [{ node: app.meshNodesSelected[0], primitive: app.meshPrimitive, faces }];
+    app.meshFaceSelectionChanged.subscribe(({ faces, additive }) => selectMeshFaces(ofShownPrimitive(faces), additive));
+    app.meshFacesInverted.subscribe(() => {
+        const all = Array.from(app.meshGeometry.islandOf, (_, face) => face);
+        const others = all.filter((face) => !app.meshFacesSelected.has(face));
+        // additive, for the selected faces of other parts
+        selectMeshFaces(ofShownPrimitive([...app.meshFacesSelected]), true);
+        selectMeshFaces(ofShownPrimitive(others), true);
+    });
     app.meshNodesEdited.subscribe(({ nodes, removed }) =>
         editMesh(() => {
             meshEditor.setNodesRemoved(nodes, removed);
@@ -4015,19 +4140,35 @@ export default async () => {
             selectMeshNodes(app.meshNodesSelected);
         })
     );
-    app.meshIslandsEdited.subscribe(({ islands, removed }) =>
+    app.meshFacesEdited.subscribe(({ removed }) =>
         editMesh(() => {
-            const [node] = app.meshNodesSelected;
-            meshEditor.setIslandsRemoved(node, app.meshPrimitive, islands, removed);
-            app.meshIslandsRemoved = [...meshEditor.islandsRemoved(node, app.meshPrimitive)];
+            for (const { node, primitive, faces } of selectedFaces.values()) {
+                meshEditor.setFacesRemoved(node, primitive, faces, removed);
+            }
+            selectedFaces.clear();
             refreshMeshNodes();
-            selectMeshIslands([]);
+            refreshMeshFaces();
         })
     );
+    window.addEventListener("keydown", (event) => {
+        const isTyping = event.target.matches?.("input:not([type=checkbox]), textarea");
+        if (event.key !== "Delete" || event.repeat || isTyping || !app.meshToolOpen) {
+            return;
+        }
+        if (app.meshFaceCounts.removable > 0) {
+            app.meshFacesEdited.next({ removed: true });
+        } else if (wholeNodesSelected && app.meshNodesSelected.length > 0) {
+            app.meshNodesEdited.next({ nodes: app.meshNodesSelected, removed: true });
+        }
+    });
     app.$watch("meshToolOpen", () => {
         if (app.meshToolOpen) {
+            const wholeNodes = wholeNodesSelected;
             refreshMeshNodes(); // materials may be hidden now
             selectMeshNodes(app.meshNodesSelected, app.meshPrimitive);
+            wholeNodesSelected = wholeNodes;
+            meshEditor.prepare(app.meshNodes);
+            refreshMeshHighlight();
         } else {
             refreshMeshHighlight();
         }

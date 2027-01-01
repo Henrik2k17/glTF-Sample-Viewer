@@ -34,11 +34,16 @@ viewer again, or reloading it, starts over with what the viewer shows; the brows
 - *Materials*: the material editor of the viewer. Textures that only hidden parts use aren't loaded here,
   so they can't be assigned.
 - *Animations*: move parts to the pose to export. Reset returns to the pose taken over from the viewer.
-- *Mesh*: remove nodes, or faces by UV island. Click a part in the view to select its node, and click it
-  again to select the island there, or select islands in the UV layout. Everything can be restored.
+- *Mesh*: remove nodes or faces. *Select in the view* sets what a click in the view selects: the node, an
+  element (a connected piece of its mesh, also across materials), a UV island, or a single face. Ctrl or
+  Shift adds more, also of other parts. Dragging with Ctrl held draws a box that adds everything completely
+  inside it; untick *Box: only what is visible* to also select what is hidden behind other parts. The UV layout selects
+  faces in the mode *Face*, otherwise islands. The Delete key removes the selection. Everything can be
+  restored.
   Islands that lie on top of each other in the UVs are all selected by a click in the layout; a click in
   the view selects only the one you see. The lower LODs lose the same parts and faces; they are matched
-  by node name, and by their place in the texture and on the model.
+  by node name, and by their place in the texture and on the model. A face of a lower LOD goes only if
+  most of it is removed, so removing a few small faces may change nothing there.
 
 ## UDIMs
 

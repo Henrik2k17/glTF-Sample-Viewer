@@ -32,7 +32,7 @@ Documents\Adobe\Adobe Substance 3D Painter\python\plugins.
 3. Untick the parts you don't want to paint. Fewer parts make Painter faster.
 4. On the Liveries tab, under "Export for Substance Painter", choose "Open export workspace". It opens in another
    browser tab with the parts, pose and view shown now. Combine materials into UDIMs if you like, then export and
-   save the .glb file. There you can also edit materials, change the pose, and remove mesh nodes or faces (by UV island).
+   save the .glb file. There you can also edit materials, change the pose, and remove mesh nodes, elements, UV islands or faces.
 
 
 2. PAINT

@@ -1,36 +1,54 @@
 // UV islands of a mesh, to remove faces by the part of the texture they use, and finding the same
 // faces in another LOD.
 
-/** Hash table of vertices that are the same when all given arrays have the same values for them. */
+/** For each vertex the first one that has the same values in all given arrays. */
 function weldVertices(count, attributes) {
-    const first = new Uint32Array(count); // vertex -> the first one that is the same
-    const keys = new Map();
+    const first = new Uint32Array(count);
+    const size = 2 ** Math.ceil(Math.log2(count * 2 + 1));
+    const slots = new Int32Array(size).fill(-1); // hash table with a vertex per slot
+    const number = new Float32Array(1);
+    const bits = new Int32Array(number.buffer);
+    const isSame = (a, b) =>
+        attributes.every(({ data, components }) => {
+            for (let k = 0; k < components; k++) {
+                if (data[a * components + k] !== data[b * components + k]) {
+                    return false;
+                }
+            }
+            return true;
+        });
     for (let vertex = 0; vertex < count; vertex++) {
-        let key = "";
+        let hash = 0;
         for (const { data, components } of attributes) {
             for (let k = vertex * components; k < (vertex + 1) * components; k++) {
-                key += `${data[k]},`;
+                number[0] = data[k] + 0; // -0 is the same as 0
+                hash = Math.imul(hash ^ bits[0], 0x9e3779b1);
+                hash ^= hash >>> 15;
             }
         }
-        const same = keys.get(key);
-        first[vertex] = same ?? vertex;
-        if (same === undefined) {
-            keys.set(key, vertex);
+        let slot = hash & (size - 1);
+        while (slots[slot] !== -1 && !isSame(slots[slot], vertex)) {
+            slot = (slot + 1) & (size - 1);
         }
+        if (slots[slot] === -1) {
+            slots[slot] = vertex;
+        }
+        first[vertex] = slots[slot];
     }
     return first;
 }
 
 /**
  * Triangles belong to the same island when they are connected on the mesh as well as in the UVs.
- * So stacked islands (e.g. mirrored parts that share their texture) are separate ones.
- * @param {{triangles: Uint32Array, positions: Float32Array, uvs: Float32Array}} mesh
+ * So stacked islands (e.g. mirrored parts that share their texture) are separate ones. Without
+ * UVs, these are the connected pieces of the mesh.
+ * @param {{triangles: Uint32Array, positions: Float32Array, uvs: Float32Array | undefined}} mesh
  * @returns {{islandOf: Uint32Array, count: number}} island of each triangle
  */
 function findIslands({ triangles, positions, uvs }) {
     const parent = weldVertices(positions.length / 3, [
         { data: positions, components: 3 },
-        { data: uvs, components: 2 }
+        ...(uvs === undefined ? [] : [{ data: uvs, components: 2 }])
     ]);
     const root = (vertex) => {
         while (parent[vertex] !== vertex) {
@@ -68,17 +86,37 @@ function locateInTriangle(uvs, [a, b, c], u, v) {
     return wb >= 0 && wc >= 0 && wb + wc <= 1 ? [1 - wb - wc, wb, wc] : undefined;
 }
 
-/** All islands with a triangle at a UV point. */
-function islandsAt({ triangles, uvs, islandOf, bounds }, u, v) {
-    const found = new Set();
+/** All faces at a UV point, also those on top of each other. */
+function facesAt({ triangles, uvs, islandOf, bounds }, u, v) {
+    const faces = [];
     const isNear = bounds.map(([u0, v0, u1, v1]) => u >= u0 && u <= u1 && v >= v0 && v <= v1);
-    for (let i = 0; i < triangles.length; i += 3) {
-        const island = islandOf[i / 3];
-        if (isNear[island] && !found.has(island) && locateInTriangle(uvs, triangles.subarray(i, i + 3), u, v)) {
-            found.add(island);
+    for (let face = 0; face < islandOf.length; face++) {
+        if (isNear[islandOf[face]] && locateInTriangle(uvs, triangles.subarray(face * 3, face * 3 + 3), u, v)) {
+            faces.push(face);
         }
     }
-    return [...found];
+    return faces;
+}
+
+/** All faces that are completely in a UV rectangle. */
+function facesInside({ triangles, uvs, islandOf }, [u0, v0, u1, v1]) {
+    const isInside = (vertex) =>
+        uvs[vertex * 2] >= u0 && uvs[vertex * 2] <= u1 && uvs[vertex * 2 + 1] >= v0 && uvs[vertex * 2 + 1] <= v1;
+    const faces = [];
+    for (let face = 0; face < islandOf.length; face++) {
+        if (isInside(triangles[face * 3]) && isInside(triangles[face * 3 + 1]) && isInside(triangles[face * 3 + 2])) {
+            faces.push(face);
+        }
+    }
+    return faces;
+}
+
+/** All faces of some islands. */
+function facesOfIslands({ islandOf }, islands) {
+    const wanted = new Set(islands);
+    const faces = [];
+    islandOf.forEach((island, face) => wanted.has(island) && faces.push(face));
+    return faces;
 }
 
 /** UV bounds of each island: [minU, minV, maxU, maxV] per island. */
@@ -157,6 +195,17 @@ function closestTriangle({ triangles, positions }, point, isWanted) {
     return closest;
 }
 
+// Places in a triangle that are looked up, as weights of its corners; the center comes first
+const Samples = [
+    [1 / 3, 1 / 3, 1 / 3],
+    [0.7, 0.15, 0.15],
+    [0.15, 0.7, 0.15],
+    [0.15, 0.15, 0.7],
+    [0.45, 0.45, 0.1],
+    [0.45, 0.1, 0.45],
+    [0.1, 0.45, 0.45]
+];
+
 const GridSize = 256; // cells of the UV bounds per side
 
 /** Finds the triangles around a UV point. */
@@ -189,7 +238,8 @@ function triangleGrid({ triangles, uvs }) {
 /**
  * Finds the triangles of another LOD that are where triangles were removed: at the same place of
  * the texture, and with stacked islands at the same place of the model. Where the LOD's texture
- * layout has nothing to compare with, a triangle goes with the others of its island.
+ * layout has nothing to compare with, a triangle goes with the others of its island. A triangle
+ * is removed only if most of it is: one of a lower LOD covers many of the original.
  * @param {{triangles, positions, uvs, removed: Uint8Array}[]} sources the original meshes;
  *   removed: per triangle
  * @param {{triangles, positions, uvs}} mesh of the LOD, positions in the same space
@@ -200,14 +250,14 @@ function keepSameTriangles(sources, mesh) {
     const grids = sources.map(triangleGrid);
     const { islandOf, count } = findIslands(mesh);
     const votes = new Int32Array(count); // > 0: most are removed
-    const decisions = Int8Array.from(islandOf, (island, triangle) => {
-        const corners = triangles.subarray(triangle * 3, triangle * 3 + 3);
-        const center = (data, components) =>
+    /** 1: removed at this place of a triangle, -1: kept, 0: nothing to compare with */
+    const decide = (corners, sample) => {
+        const at = (data, components) =>
             Array.from({ length: components }, (_, k) =>
-                corners.reduce((sum, corner) => sum + data[corner * components + k], 0) / 3
+                corners.reduce((sum, corner, i) => sum + sample[i] * data[corner * components + k], 0)
             );
-        const [u, v] = center(uvs, 2);
-        const place = center(positions, 3);
+        const [u, v] = at(uvs, 2);
+        const place = at(positions, 3);
         let least = Infinity;
         let decision = 0;
         sources.forEach((source, index) => {
@@ -227,6 +277,15 @@ function keepSameTriangles(sources, mesh) {
                 }
             }
         });
+        return decision;
+    };
+    const decisions = Int8Array.from(islandOf, (island, triangle) => {
+        const corners = triangles.subarray(triangle * 3, triangle * 3 + 3);
+        let decision = decide(corners, Samples[0]);
+        if (decision > 0) {
+            const sum = Samples.slice(1).reduce((all, sample) => all + decide(corners, sample), decision);
+            decision = sum > 0 ? 1 : -1;
+        }
         votes[island] += decision;
         return decision;
     });
@@ -236,4 +295,4 @@ function keepSameTriangles(sources, mesh) {
     });
 }
 
-export { closestTriangle, findIslands, islandBounds, islandsAt, keepSameTriangles };
+export { closestTriangle, facesAt, facesInside, facesOfIslands, findIslands, islandBounds, keepSameTriangles };
