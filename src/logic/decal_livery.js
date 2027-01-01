@@ -721,13 +721,16 @@ const linearColor = (hex) =>
         return Number((c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)).toFixed(6));
     });
 
+// Below all decals of the aircraft, which use -1 to 100; ready-made decals lie on the colors of the livery
+const DrawOrder = { livery: -100, readyMade: -99 };
+
 /** A geometry decal that only changes the color, like the liveries of iniBuilds. */
-const decalMaterial = (name, color) => ({
+const decalMaterial = (name, color, drawOrder = DrawOrder.livery) => ({
     name,
     alphaMode: "BLEND",
     pbrMetallicRoughness: { baseColorFactor: color, metallicFactor: 0 },
     extensions: {
-        ASOBO_material_draw_order: { drawOrderOffset: 1 }, // below the placards
+        ASOBO_material_draw_order: { drawOrderOffset: drawOrder },
         ASOBO_material_geometry_decal: {
             blendSharpnessFactor: 1,
             emissiveBlendFactor: 0,
@@ -741,7 +744,7 @@ const decalMaterial = (name, color) => ({
 
 /** The model of the material of ready-made decals, never changed in place: Vue leaves it as it is. */
 function sheetModel(color) {
-    const material = decalMaterial(undefined, color);
+    const material = decalMaterial(undefined, color, DrawOrder.readyMade);
     material.pbrMetallicRoughness.baseColorTexture = { index: 0 };
     return Object.freeze(readMaterial(material));
 }
