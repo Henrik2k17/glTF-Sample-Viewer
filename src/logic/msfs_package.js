@@ -2371,6 +2371,7 @@ function mergeHost(item) {
  * @param {Set<string>} options.wanted IDs of the entries that are needed
  * @param {Map<string, {matrix: number[], visible: boolean}>} options.placements entry ID -> where
  *   its node is in the scene and whether it is shown
+ * @returns {Promise<object>} with extras.wrapperNodes: entry ID -> index of its node
  */
 async function assembleLod(preset, items, livery, foldersFirst, { lod, wanted, placements }) {
     const own = structuredClone(items);
@@ -2380,7 +2381,9 @@ async function assembleLod(preset, items, livery, foldersFirst, { lod, wanted, p
         item.leftOut = !hosts.has(mergeHost(item));
         item.gltfs = item.leftOut ? [] : lodGltfs(preset.files, item, lod);
     }
-    return await assemblePreset(preset, own, undefined, livery, foldersFirst, { lod, placements });
+    const json = await assemblePreset(preset, own, undefined, livery, foldersFirst, { lod, placements });
+    json.extras.wrapperNodes = Object.fromEntries(entries.map(({ id, wrapperNode }) => [id, wrapperNode]));
+    return json;
 }
 
 /** Why an assembled preset has no geometry at all, for the user. */

@@ -13,7 +13,7 @@ export const DecalLiveryPanel = {
         // undefined before the first import, else { files: { name, count: of parts, lods: numbers of the lower ones, lodProblems }[], parts: { key,
         // file, name, target, tag, areas: { key, material, color, triangles, tiles: keys, isCut, sheet }[],
         // problem, warning }[], tiles: { key, udim, name, texture }[], removed, materials: { id, name, color: "#rrggbb", textures: tile key
-        // -> File, for ready-made decals also sheet, model, original, files }[], assigned: area key -> material ID (areas without one aren't used), lift: mm, lodLifts: lower LOD -> mm (else lift), isShown: on the aircraft }
+        // -> File, for ready-made decals also sheet, model, original, files }[], assigned: area key -> material ID (areas without one aren't used), lift: mm, lodLifts: lower LOD -> mm (else lift), isShown: on the aircraft, shownLod }
         decals: { type: Object, default: undefined },
         base: { type: String, default: undefined }, // title of the base livery
         busy: Boolean,
@@ -252,6 +252,11 @@ export const DecalLiveryPanel = {
             <input type="checkbox" v-bind:checked="decals.isShown" v-on:change="$emit('change', { isShown: $event.target.checked })">
             Show on the aircraft
         </label>
+        <div class="decalLods" role="group" aria-label="LOD shown" v-if="lifts.length > 1">
+            <button v-for="{ lod } in lifts" v-bind:key="lod" class="button is-small is-rounded" v-bind:class="{ 'is-outlined': decals.shownLod !== lod }"
+                v-bind:aria-pressed="decals.shownLod === lod" title="Shows this LOD of the aircraft and its decals while this tab is open"
+                v-on:click="$emit('change', { shownLod: lod })">LOD {{ lod }}</button>
+        </div>
         <p class="textureFoldersInfo">More files are added to these. A file with the same name replaces the old one, and its materials stay. A .glb with "decals" in its name gets an MSFS decal material with the picture in it.</p>
         <div class="modelExport">
             <label class="label">Materials</label>
@@ -371,7 +376,7 @@ export const DecalLiveryPanel = {
                     v-bind:value="entry.lift" v-on:change="setLift(entry, $event)">
             </label>
             <p class="textureFoldersInfo" v-if="lifts.length > 1">
-                The lower LODs use the height of LOD 0 until you change theirs. The aircraft here shows LOD 0.
+                The lower LODs use the height of LOD 0 until you change theirs. Choose a LOD at the top to see it on the aircraft.
             </p>
         </div>
 

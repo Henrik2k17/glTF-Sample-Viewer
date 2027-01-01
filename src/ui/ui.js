@@ -17,6 +17,7 @@ const UndrawnMaterialTypes = ["Invisible", "Environment Occluder"];
 const AnimationsTab = 3;
 const InspectorTab = 7;
 const MaterialsTab = 8;
+const DecalLiveryTab = 12;
 const BehaviorTab = 9;
 const MaxListedPresets = 500; // in the dropdown of the Models tab
 
@@ -556,6 +557,9 @@ const appCreated = createApp({
                 return this.workspaceTool === "materials";
             }
             return this.activeTab === MaterialsTab && !this.tabContentHidden;
+        },
+        decalTabOpen() {
+            return this.activeTab === DecalLiveryTab; // also while its content is collapsed
         },
         materialsSelectedRow() {
             return this.materialsList.find((row) => row.index === this.materialsSelected);

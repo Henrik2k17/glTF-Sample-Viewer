@@ -21,7 +21,7 @@ const itemKey = ({ extras, name }) => keyOf(extras?.msfsPackageItem, name);
  * @param {GltfView} view
  * @param {GltfState} state
  * @param {object[]} items of the preset, see assemblePreset
- * @param {MeshEditor} meshEditor
+ * @param {MeshEditor} [meshEditor]
  */
 function takeSnapshot(view, state, items, meshEditor) {
     const { gltf, hiddenMaterialIndices, isolatedMaterialIndices } = state;
@@ -58,24 +58,39 @@ function takeSnapshot(view, state, items, meshEditor) {
             return [id, { matrix: Array.from(node.worldTransform), visible: shownNodes.has(node) }];
         })
     );
-    const meshEdits = meshEditor.snapshot(nodeKey, itemKey);
+    const meshEdits = meshEditor?.snapshot(nodeKey, itemKey);
     return { wanted, nodes, materials, poses, placements, meshEdits };
 }
 
-/** The state for a loaded LOD that shows of it what the snapshot has. */
-function lodState(view, state, gltf, { nodes, materials, poses, meshEdits }) {
-    const own = view.createState();
-    own.gltf = gltf;
-    own.renderingParameters = state.renderingParameters;
+/**
+ * Shows of a loaded LOD what the snapshot has, in the same pose.
+ * @param {GltfState} own of the LOD
+ * @param {Object<string, number>} [wrapperNodes] entry ID -> index of its node, to place them again
+ */
+function applySnapshot(view, own, { nodes, materials, poses, placements }, wrapperNodes = {}) {
+    const { gltf } = own;
+    const setVisible = (node, visible) => {
+        if (visible === isNodeHidden(node)) {
+            node.extensions = { ...node.extensions, KHR_node_visibility: { visible } };
+        }
+    };
+    for (const [id, index] of Object.entries(wrapperNodes)) {
+        const { matrix, visible } = placements.get(id);
+        gltf.nodes[index].applyMatrix(matrix);
+        setVisible(gltf.nodes[index], visible);
+    }
     // What LOD 0 doesn't have stays: whether it is needed can't be told by names
     for (const node of gltf.nodes) {
-        if (nodes.get(nodeKey(node)) === false && !isNodeHidden(node)) {
-            node.extensions = { ...node.extensions, KHR_node_visibility: { visible: false } };
+        const isShown = nodes.get(nodeKey(node));
+        if (isShown !== undefined) {
+            setVisible(node, isShown);
         }
     }
     own.hiddenMaterialIndices = new Set(
         gltf.materials.map((_, index) => index).filter((index) => materials.get(itemKey(gltf.materials[index])) === false)
     );
+    own.animationIndices = [];
+    own.animationTimeOverrides = new Map();
     gltf.animations.forEach((animation, index) => {
         const time = poses.get(itemKey(animation));
         if (time !== undefined) {
@@ -84,7 +99,15 @@ function lodState(view, state, gltf, { nodes, materials, poses, meshEdits }) {
         }
     });
     view.applyPose(own);
-    applyToLod(meshEdits, view, own, nodeKey, itemKey);
+}
+
+/** The state for a loaded LOD that shows of it what the snapshot has. */
+function lodState(view, state, gltf, snapshot) {
+    const own = view.createState();
+    own.gltf = gltf;
+    own.renderingParameters = state.renderingParameters;
+    applySnapshot(view, own, snapshot);
+    applyToLod(snapshot.meshEdits, view, own, nodeKey, itemKey);
     return own;
 }
 
@@ -140,4 +163,4 @@ function exportPainterLods({ view, resourceLoader, state, preset, items, livery,
     })();
 }
 
-export { countLowerLods, exportPainterLods };
+export { applySnapshot, countLowerLods, exportPainterLods, takeSnapshot };

@@ -1045,7 +1045,8 @@ async function openModel(files, base, tag, modelXml) {
  * @returns {Promise<{contents: Map<string, Blob | string>, names: Map<string, string>, lodCount:
  *   number, added: object[]}>} contents: path in the livery -> content; names: part.key -> new name,
  *   of the parts of LOD 0; lodCount: how many LODs have parts of their own; added: the new
- *   materials of the glTFs: { id: see assignMaterials, path: of the glTF, index: in it }
+ *   materials of the glTFs: { id: see assignMaterials, path: of the glTF, index: in it }; lodOf:
+ *   path of a glTF -> its LOD, if the model has one per LOD
  */
 async function buildDecalModels(decals, options) {
     const { parts, tiles, lods } = decals;
@@ -1232,19 +1233,25 @@ async function buildDecalModels(decals, options) {
         }
     }
     const lodCount = new Set(placed.map(({ lod }) => lod).filter((lod) => lod !== undefined)).size;
-    return { contents, names, lodCount, added: addedMaterials };
+    const lodOf = new Map([...models.values()].flatMap((model) => [...(model.lodOf ?? [])]));
+    return { contents, names, lodCount, added: addedMaterials, lodOf };
 }
 
 /**
  * The decals alone, to show them on the loaded aircraft: a glTF per model of the livery.
  * @param {object} decals, options: see buildDecalModels
- * @param {object[]} nodes of the assembled aircraft
+ * @param {object} target
+ * @param {number} target.lod the one that is shown
+ * @param {object[]} target.nodes of the assembled aircraft
+ * @param {(item: object) => number} target.wrapperNodeOf index in nodes for an entry of the aircraft
  * @returns {Promise<{json: object, files: [string, File][], parents: number[], materials:
  *   object[]}[]>} files: of the glTF's URIs; parents: index in nodes for each node of its scene;
  *   materials: { id: see assignMaterials, index: in the glTF }
  */
-async function buildDecalOverlay(decals, nodes, options) {
-    const { contents, added } = await buildDecalModels({ ...decals, lods: new Map() }, { ...options, base: undefined });
+async function buildDecalOverlay(decals, { lod, nodes, wrapperNodeOf }, options) {
+    // of the files with LODs only the shown one
+    const lods = new Map([...decals.lods].map(([file, byLod]) => [file, new Map([...byLod].filter(([own]) => own === lod))]));
+    const { contents, added, lodOf } = await buildDecalModels({ ...decals, lods }, { ...options, base: undefined });
     const { hostsOfTag, items } = options.aircraft;
     const itemOf = new Map(items.map((item) => [item.id, item]));
     const owners = nodes.map((node) => itemOf.get(node.extras?.msfsSource?.item));
@@ -1263,12 +1270,13 @@ async function buildDecalOverlay(decals, nodes, options) {
                 }
             }
         }
-        return host.wrapperNode;
+        return wrapperNodeOf(host);
     };
     const overlays = [];
     for (const [path, content] of contents) {
         const tag = /^model\.(.+)\/[^/]+\.gltf$/i.exec(path)?.[1];
-        if (tag === undefined) {
+        // a model without LODs of its own is for all
+        if (tag === undefined || (lodOf.get(path) ?? lod) !== lod) {
             continue;
         }
         const json = JSON.parse(content);

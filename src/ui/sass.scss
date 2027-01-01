@@ -1670,6 +1670,7 @@ $checker: repeating-conic-gradient(#555 0% 25%, #3a3a3a 0% 50%) 50% / 12px 12px;
 
 /* Decal Livery tab */
 .decalShown { color: inherit; margin: 0.5em 0; }
+.decalLods { display: flex; flex-wrap: wrap; gap: 0.35em; margin-bottom: 0.5em; }
 .decalTools {
     display: flex;
     gap: 0.35em;

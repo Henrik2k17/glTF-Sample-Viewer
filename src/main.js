@@ -71,6 +71,7 @@ import {
     suggestPackageName
 } from "./logic/livery_project.js";
 import { describeConfig, itemKeys, objectKeys, readConfigs, uniqueKeys, writeConfigs } from "./logic/view_configs.js";
+import { LodView } from "./logic/lod_view.js";
 import { materialTextureSlots } from "./logic/msfs_texture_xml.js";
 import { ZipWriter } from "./logic/zip_writer.js";
 import { app } from "./ui/ui.js";
@@ -183,9 +184,11 @@ export default async () => {
     // Decal Livery tab
     let decalFiles = []; // see importDecals
     let decalData = undefined; // their content, see combineDecals
-    // The decals on the shown aircraft: { gltf: of the aircraft, parts: loaded glTFs, materials: { id, index, json }[],
+    // The decals on the aircraft: its glTF (one per LOD) -> { parts: loaded glTFs, materials: { id, index, json }[],
     // decals: what they were built from }
-    let decalOverlay = undefined;
+    const decalOverlays = new WeakMap();
+    const lodView = new LodView(view, resourceLoader, state);
+    let shownLod = undefined; // { entry: see LodView.load, pose: see poseOf }, drawn instead of LOD 0
     let decalOverlayTimer = undefined;
     let decalOverlayQueue = Promise.resolve();
 
@@ -268,6 +271,8 @@ export default async () => {
         if (shown === undefined || shown === emptyGltf) {
             return;
         }
+        shownLod = undefined;
+        lodView.release();
         state.gltf = emptyGltf;
         state.sceneIndex = 0;
         state.cameraNodeIndex = undefined;
@@ -463,7 +468,7 @@ export default async () => {
     });
 
     uiModel.captureCanvas.subscribe(() => {
-        view.renderFrame(state, canvas.width, canvas.height);
+        renderAircraft(canvas.width, canvas.height);
         const dataURL = canvas.toDataURL();
         downloadDataURL("capture.png", dataURL);
     });
@@ -3391,7 +3396,8 @@ export default async () => {
             ...assignMaterials(combined, previous),
             lift: previous?.lift ?? 1,
             lodLifts: previous?.lodLifts ?? {},
-            isShown: previous?.isShown ?? true
+            isShown: previous?.isShown ?? true,
+            shownLod: imported.some(({ lods }) => lods.has(previous?.shownLod)) ? previous.shownLod : 0
         };
         refreshDecalOverlay();
     }
@@ -3454,23 +3460,80 @@ export default async () => {
         }, 50);
     }
     async function updateDecalOverlay() {
-        const { gltf } = state;
-        const { decals } = app;
-        if (app.loadingComponent !== undefined) {
+        if (state.gltf === undefined || app.loadingComponent !== undefined) {
             return; // runs again once the model is loaded
         }
-        if (decalOverlay?.gltf !== gltf) {
-            decalOverlay = undefined; // went away with its aircraft
+        const lod = app.decalTabOpen ? (app.decals?.shownLod ?? 0) : 0;
+        if (lod === 0) {
+            await updateOverlayOf({ lod, state, nodes: msfsPackage.nodes, wrapperNodeOf: ({ wrapperNode }) => wrapperNode });
+            if (shownLod !== undefined) {
+                shownLod = undefined;
+                view.applyPose(state); // it may have moved
+                redraw = true;
+            }
+            return;
         }
+        const { gltf } = state;
+        const { preset, items, livery } = msfsPackage;
+        const status = `Loading LOD ${lod}…`;
+        app.decalStatus = status;
+        let entry;
+        try {
+            entry = await lodView.load(lod, { preset, items, livery, foldersFirst: app.packageTextureFoldersFirst });
+        } finally {
+            if (app.decalStatus === status) {
+                app.decalStatus = "";
+            }
+        }
+        if (gltf !== state.gltf) {
+            return; // runs again once the other model is loaded
+        }
+        if (entry === undefined) {
+            app.decals = { ...app.decals, shownLod: 0 };
+            app.decalStatus = `The visible parts of the aircraft have no LOD ${lod}.`;
+            refreshDecalOverlay();
+            return;
+        }
+        const pose = poseOf(state);
+        await updateOverlayOf({ lod, ...entry, wrapperNodeOf: ({ id }) => entry.wrapperNodes[id] });
+        if (gltf === state.gltf) {
+            shownLod = { entry, pose };
+            redraw = true;
+        }
+    }
+    app.$watch("decalTabOpen", () => app.decals !== undefined && refreshDecalOverlay());
+    /** Changes with the animations of the state. */
+    const poseOf = ({ animationIndices, animationTimeOverrides }) =>
+        JSON.stringify([animationIndices, [...animationTimeOverrides]]);
+    /** Draws the aircraft, or its LOD chosen on the Decal Livery tab. */
+    function renderAircraft(width, height) {
+        if (shownLod === undefined) {
+            view.renderFrame(state, width, height);
+            return;
+        }
+        const pose = poseOf(state);
+        if (pose !== shownLod.pose) {
+            shownLod.pose = pose;
+            lodView.update(shownLod.entry, msfsPackage.items);
+        }
+        state.triggerSelection = false; // only LOD 0 can be picked
+        lodView.render(shownLod.entry, width, height);
+    }
+    /** @param {object} target see buildDecalOverlay, with the state the LOD is drawn with */
+    async function updateOverlayOf(target) {
+        const { state: shown, lod } = target;
+        const { gltf } = shown;
+        const { decals } = app;
+        const decalOverlay = decalOverlays.get(gltf);
         const isShown = decals?.isShown && Object.keys(decals.assigned).length > 0;
-        if (isShown && decalOverlay !== undefined && !needsNewOverlay(decals)) {
-            await updateOverlayMaterials(decals);
+        if (isShown && decalOverlay !== undefined && !needsNewOverlay(decalOverlay, decals, lod)) {
+            await updateOverlayMaterials(shown, decalOverlay, decals);
             return;
         }
         const parts = [];
         const materials = [];
         if (isShown) {
-            const overlays = await buildDecalOverlay(decalData, msfsPackage.nodes, decalOptions());
+            const overlays = await buildDecalOverlay(decalData, target, decalOptions());
             for (const { json, files, parents, materials: added } of overlays) {
                 const overlay = await resourceLoader.loadGltf(
                     ["decals.gltf", new File([JSON.stringify(json)], "decals.gltf")],
@@ -3480,28 +3543,29 @@ export default async () => {
                 parts.push({ overlay, parents, materials: added.map((one) => ({ ...one, json: json.materials[one.index] })) });
             }
         }
-        if (gltf !== state.gltf) {
+        if (gltf !== shown.gltf || gltf.accessors.length === 0) { // unloaded
             parts.forEach(({ overlay }) => resourceLoader.unloadGltf(overlay));
             return; // runs again once the other model is loaded
         }
-        decalOverlay?.parts.forEach((overlay) => view.removeOverlay(state, overlay));
-        decalOverlay = undefined;
+        decalOverlay?.parts.forEach((overlay) => view.removeOverlay(shown, overlay));
+        decalOverlays.delete(gltf);
         for (const { overlay, parents, materials: added } of parts) {
             const textureOffset = gltf.textures.length;
-            const offset = view.addOverlay(state, overlay, parents);
+            const offset = view.addOverlay(shown, overlay, parents);
             for (const { id, index, json } of added) {
                 materialTextureSlots(json).forEach(([, , info]) => (info.index += textureOffset));
                 materials.push({ id, index: index + offset, json });
             }
         }
         if (isShown) {
-            decalOverlay = { gltf, parts: parts.map(({ overlay }) => overlay), materials, decals };
+            decalOverlays.set(gltf, { parts: parts.map(({ overlay }) => overlay), materials, decals });
         }
         redraw = true;
     }
     /** Whether more changed than colors and parameters since the decals on the aircraft were made. */
-    function needsNewOverlay({ parts, assigned, lift, materials }) {
-        const { decals: built } = decalOverlay;
+    function needsNewOverlay({ decals: built }, decals, lod) {
+        const { parts, assigned, materials } = decals;
+        const liftOf = ({ lift, lodLifts }) => lodLifts[lod] ?? lift;
         const isSame = (a, b) =>
             Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([key, value]) => b[key] === value);
         // the files and how they are used
@@ -3514,7 +3578,7 @@ export default async () => {
             );
         return (
             parts !== built.parts ||
-            lift !== built.lift ||
+            liftOf(decals) !== liftOf(built) ||
             !isSame(assigned, built.assigned) ||
             materials.some((material) => {
                 const old = built.materials.find(({ id }) => id === material.id);
@@ -3525,23 +3589,23 @@ export default async () => {
             })
         );
     }
-    async function updateOverlayMaterials(decals) {
+    async function updateOverlayMaterials(shown, decalOverlay, decals) {
         const { decals: built } = decalOverlay;
         decalOverlay.decals = decals;
-        for (const shown of decalOverlay.materials) {
-            const material = decals.materials.find(({ id }) => id === shown.id);
-            const old = built.materials.find(({ id }) => id === shown.id);
+        for (const entry of decalOverlay.materials) {
+            const material = decals.materials.find(({ id }) => id === entry.id);
+            const old = built.materials.find(({ id }) => id === entry.id);
             if (material.model === old.model && material.color === old.color) {
                 continue;
             }
-            const { json } = shown;
+            const { json } = entry;
             if (material.model !== undefined) {
-                shown.json = writeMaterial({ ...material.model, name: json.name, textures: readMaterial(json).textures });
+                entry.json = writeMaterial({ ...material.model, name: json.name, textures: readMaterial(json).textures });
             } else if (json.pbrMetallicRoughness.baseColorTexture === undefined) {
                 const baseColorFactor = [...linearColor(material.color), 1];
-                shown.json = { ...json, pbrMetallicRoughness: { ...json.pbrMetallicRoughness, baseColorFactor } };
+                entry.json = { ...json, pbrMetallicRoughness: { ...json.pbrMetallicRoughness, baseColorFactor } };
             }
-            await view.replaceMaterial(state, shown.index, shown.json);
+            await view.replaceMaterial(shown, entry.index, entry.json);
         }
         redraw = true;
     }
@@ -4516,7 +4580,7 @@ export default async () => {
 
         if (redraw) {
             redraw = false;
-            view.renderFrame(state, canvas.width, canvas.height);
+            renderAircraft(canvas.width, canvas.height);
             perfOverlay.recordFrame(view.profiler, performance.now(), tickTime);
         }
         perfOverlay.update(performance.now(), view.profiler, state, view.renderer, canvas);
