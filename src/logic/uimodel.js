@@ -331,7 +331,10 @@ const getInputObservables = (inputElement, app) => {
             app.showDropDownOverlay = false;
             subscriber.error();
         });
-    }).pipe(share());
+    }).pipe(
+        filter(() => app.workspace === undefined), // it has its model from the viewer tab
+        share()
+    );
 
     // In MSFS package mode a dropped folder is a package (see main.js), not a single model.
     observables.droppedPackage = droppedFiles.pipe(filter(() => app.loadMode === "package"));

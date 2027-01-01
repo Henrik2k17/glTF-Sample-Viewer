@@ -2,11 +2,13 @@ import { createApp } from "vue/dist/vue.cjs.js";
 import { Subject } from "rxjs";
 import "./sass.scss";
 import Buefy from "@ntohq/buefy-next";
+import { AnimationsPanel } from "./animations_panel.js";
 import { DecalLiveryPanel } from "./decal_livery_panel.js";
-import { MaterialEditor } from "./material_editor.js";
+import { MaterialsPanel } from "./materials_panel.js";
+import { MeshTool } from "./mesh_tool.js";
 import { LiveryDialog } from "./livery_dialog.js";
 import { MaterialTypes } from "../logic/msfs_material_model.js";
-import { PainterDialog } from "./painter_dialog.js";
+import { PainterWorkspace } from "./painter_workspace.js";
 
 // Types only drawn with "Show Invisible / Collision / Occluder Meshes" (isMsfsInvisibleMaterial in the renderer)
 const UndrawnMaterialTypes = ["Invisible", "Environment Occluder"];
@@ -74,11 +76,28 @@ const appCreated = createApp({
             exportTextureSize: 0, // largest exported texture side, 0: as loaded
             exportStatus: "",
             exportPainterRequested: new Subject(),
-            painterDialogOpened: new Subject(),
+            // "painter": this browser tab is the export workspace (logic/painter_workspace.js)
+            workspace: new URLSearchParams(window.location.search).get("workspace") === "painter" ? "painter" : undefined,
+            workspaceTool: "export", // see PainterWorkspace
+            workspaceModel: "", // name of the model shown in it
+            workspaceError: "",
+            painterWorkspaceOpened: new Subject(),
+            // mesh tool (ui/mesh_tool.js, logic/mesh_editor.js)
+            meshNodes: [], // see MeshEditor.listNodes
+            meshNodesSelected: [], // node indices
+            meshPrimitive: 0, // of the one selected node, whose islands are shown
+            meshGeometry: undefined, // see MeshEditor.geometry
+            meshTexture: undefined, // canvas with its base colour
+            meshIslandsSelected: [],
+            meshIslandsRemoved: [],
+            meshNodeSelectionChanged: new Subject(), // node indices
+            meshPrimitiveChanged: new Subject(),
+            meshIslandSelectionChanged: new Subject(), // islands
+            meshNodesEdited: new Subject(), // { nodes, removed }
+            meshIslandsEdited: new Subject(), // { islands, removed }
             painterUdimsChanged: new Subject(),
             painterTexturesRequested: new Subject(), // names of materials in painterSummary
             painterTexturesAvailable: false, // the model is a package, whose textures can be exported
-            painterDialogOpen: false,
             painterUdims: [], // materials combined into UDIMs (logic/udims.js)
             painterTextureSize: 4096,
             painterSummary: undefined, // what the Painter export would contain: { materials, triangles }
@@ -360,7 +379,7 @@ const appCreated = createApp({
             environmentVisiblePrefState: true
         };
     },
-    components: { DecalLiveryPanel, LiveryDialog, MaterialEditor, PainterDialog },
+    components: { AnimationsPanel, DecalLiveryPanel, LiveryDialog, MaterialsPanel, MeshTool, PainterWorkspace },
     watch: {
         selectedAnimations: function (newValue) {
             this.selectedAnimationsChanged.next(newValue);
@@ -385,6 +404,9 @@ const appCreated = createApp({
             this.uiVisible = false;
             this.isMobile = true;
         }
+        if (this.workspace !== undefined) {
+            this.uiVisible = true; // there is no button to show it
+        }
         const queryString = window.location.search;
         const urlParams = new URLSearchParams(queryString);
         const noUI = urlParams.get("noUI");
@@ -394,10 +416,6 @@ const appCreated = createApp({
         }
     },
     mounted: function () {
-        // remove input class from color picker (added by default by buefy)
-        const colorPicker = document.getElementById("clearColorPicker");
-        colorPicker.classList.remove("input");
-
         // test if webgl is present
         const canvas = document.getElementById("canvas");
         const context = canvas.getContext("webgl2", {
@@ -412,6 +430,14 @@ const appCreated = createApp({
                 15000
             );
         }
+
+        if (this.workspace !== undefined) {
+            return; // without the tabs
+        }
+
+        // remove input class from color picker (added by default by buefy)
+        const colorPicker = document.getElementById("clearColorPicker");
+        colorPicker.classList.remove("input");
 
         // change styling of tab-bar
         this.$nextTick(function () {
@@ -520,6 +546,9 @@ const appCreated = createApp({
             return this.activeTab === InspectorTab && !this.tabContentHidden;
         },
         materialsOpen() {
+            if (this.workspace !== undefined) {
+                return this.workspaceTool === "materials";
+            }
             return this.activeTab === MaterialsTab && !this.tabContentHidden;
         },
         materialsSelectedRow() {
@@ -614,7 +643,13 @@ const appCreated = createApp({
             }
             return rows;
         },
+        meshToolOpen() {
+            return this.workspace !== undefined && this.workspaceTool === "mesh";
+        },
         animationsOpen() {
+            if (this.workspace !== undefined) {
+                return this.workspaceTool === "animations";
+            }
             return this.activeTab === AnimationsTab && !this.tabContentHidden;
         },
         behaviorOpen() {
@@ -987,6 +1022,11 @@ const appCreated = createApp({
             this.behaviorCollapsed = { ...this.behaviorCollapsed, [id]: !this.behaviorCollapsed[id] };
         },
         showInspectorNode(index) {
+            if (this.workspace !== undefined) {
+                this.workspaceTool = "mesh"; // there is no Inspector
+                this.$nextTick(() => this.meshNodeSelectionChanged.next([index]));
+                return;
+            }
             this.showTab(InspectorTab);
             this.inspectorSelectionChanged.next(index);
             this.revealInspectorNode(index);
@@ -1021,6 +1061,11 @@ const appCreated = createApp({
                 }
             }
             this.materialHiddenChanged.next([...hidden]);
+        },
+        revealMeshNode(index) {
+            this.$nextTick(() => {
+                document.getElementById(`meshRow${index}`)?.scrollIntoView({ block: "nearest" });
+            });
         },
         revealMaterial(index) {
             const group = this.materialsList.find((row) => row.index === index)?.group;

@@ -50,14 +50,14 @@ const joinPath = (folder, relative) => normalizePath(folder + "/" + relative);
 class PackageFiles {
     /**
      * @param {string[]} paths all file paths relative to the package root
-     * @param {(path: string) => string} urlFor absolute URL of a file
+     * @param {string} baseUrl absolute URL of the package root, with a trailing slash
      * @param {string} label shown in the UI
      */
-    constructor(paths, urlFor, label) {
+    constructor(paths, baseUrl, label) {
         this.paths = new Map(); // lower case path -> path
         this.compressed = new Set(); // lower case paths (without .fsc) of the compressed files
         this.add(paths);
-        this.urlFor = urlFor;
+        this.baseUrl = baseUrl;
         this.label = label;
         this.mounts = new Map(); // lower case folder -> base URL, see mount
         this.archived = new Set(); // lower case paths of the files read from ConfigArchive
@@ -161,7 +161,7 @@ class PackageFiles {
     url(path) {
         const stored = (this.resolve(path) ?? normalizePath(path)) + (this.isCompressed(path) ? ".fsc" : "");
         const base = this.archived.has(stored.toLowerCase()) ? this.archiveUrl : this.mountOf(stored);
-        return base === undefined ? this.urlFor(stored) : base + encodePath(stored);
+        return (base ?? this.baseUrl) + encodePath(stored);
     }
 
     /** @returns {Promise<Response>} the uncompressed content */
@@ -202,7 +202,7 @@ class PackageFiles {
         const layout = await response.json();
         const paths = (layout.content ?? []).map((entry) => entry.path);
         const label = base.pathname.split("/").filter((part) => part !== "").pop() ?? base.href;
-        const files = new PackageFiles(paths, (path) => new URL(encodePath(path), base).href, label);
+        const files = new PackageFiles(paths, base.href, label);
         await openArchive(files);
         return [files];
     }
@@ -255,12 +255,24 @@ class PackageFiles {
             const base = virtualUrl(registerVirtualFiles(files));
             return new PackageFiles(
                 files.map(([path]) => path),
-                (path) => base + encodePath(path),
+                base,
                 (label + "/" + root).replace(/\/$/, "")
             );
         });
         await Promise.all(packages.map(openArchive));
         return packages;
+    }
+
+    /**
+     * Makes a structured clone of a PackageFiles from another tab usable in this one.
+     * @param {object} copy
+     * @param {Map<string, Map<string, File>>} files that tab's localFiles()
+     */
+    static adopt(copy, files) {
+        installFetchShim();
+        files.forEach((content, id) => virtualFiles.set(id, content));
+        nextVirtualId = Math.max(nextVirtualId, ...[...files.keys()].map((id) => Number(id) + 1));
+        Object.setPrototypeOf(copy, PackageFiles.prototype);
     }
 }
 
@@ -338,6 +350,9 @@ function registerVirtualFiles(files) {
     virtualFiles.set(id, new Map(files.map(([path, file]) => [path.toLowerCase(), file])));
     return id;
 }
+
+/** The files of the local packages and added folders, to hand them to another tab. */
+const localFiles = () => virtualFiles;
 
 /** Forgets earlier local packages (their File objects). */
 function releaseVirtualFiles() {
@@ -2418,6 +2433,7 @@ export {
     findLiveries,
     findPresets,
     flattenTree,
+    localFiles,
     lodGltfs,
     noModelsReason,
     normalizePath,

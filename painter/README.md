@@ -13,7 +13,9 @@ their original names.
 ## Use
 
 1. In the viewer, load a model and hide the parts you don't want to paint. Then choose
-   *UDIMs and export...* on the Liveries tab, combine materials if you like (see below) and export.
+   *Open export workspace* on the Liveries tab. It opens in a browser tab of its own with the parts,
+   pose and view shown at that moment. Combine materials there if you like (see below) and export.
+   The workspace also has tools to change the model first, see *Tools of the workspace*.
 2. In Painter, choose *File > New project from MSFS GLB...* and select the file. If Painter has just
    started, wait until it has loaded its library.
 3. When you are done, choose *File > Export MSFS textures...*, tick the texture sets to export,
@@ -23,6 +25,20 @@ The textures are in the layer *Imported textures* of each texture set; paint on 
 
 Use the plugin, not *File > New*: Painter's own import shows transparent materials (decals, glass) as
 opaque, with a base colour that is too bright where they are transparent.
+
+## Tools of the workspace
+
+What you change here stays in this browser tab and goes into the export. Opening the workspace from the
+viewer again, or reloading it, starts over with what the viewer shows; the browser asks first.
+
+- *Materials*: the material editor of the viewer. Textures that only hidden parts use aren't loaded here,
+  so they can't be assigned.
+- *Animations*: move parts to the pose to export. Reset returns to the pose taken over from the viewer.
+- *Mesh*: remove nodes, or faces by UV island. Click a part in the view to select its node, and click it
+  again to select the island there, or select islands in the UV layout. Everything can be restored.
+  Islands that lie on top of each other in the UVs are all selected by a click in the layout; a click in
+  the view selects only the one you see. The lower LODs lose the same parts and faces; they are matched
+  by node name, and by their place in the texture and on the model.
 
 ## UDIMs
 
@@ -35,7 +51,7 @@ paint across them and use one layer stack.
 - A texture set has one shader, so only materials that are blended the same way fit into a UDIM:
   opaque, transparent, or decals with the same blend factors.
 - The viewer remembers the UDIMs per model. Tiles of hidden materials are kept but not exported.
-- *Export textures of ticked* in this dialog writes the package's original textures of the materials
+- *Export textures of ticked* in the workspace writes the package's original textures of the materials
   you ticked, also inside UDIMs, at full size as .png with their MSFS settings (.png.xml)
   directly into the folder you pick.
 - Painter can't add UDIMs to an existing project, so define them before the export.
@@ -69,7 +85,7 @@ Writes PNG files named like the textures the materials came from, in the layout 
 - Material colors and factors aren't included, as the simulator applies them itself. While exporting,
   the plugin hides its *Material tint* layers and Painter's *Multiply factors*.
 - A texture used by several materials is written once, from the first of them. The plugin lists these
-  textures, and the viewer's dialog marks them as *shared texture*: paint them on one material only.
+  textures, and the export workspace marks them as *shared texture*: paint them on one material only.
   If the material that writes one isn't ticked, the texture isn't written; the plugin then tells you
   which one to tick.
 - Materials without a texture have no file. What you paint on them isn't exported.

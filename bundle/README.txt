@@ -30,8 +30,9 @@ Documents\Adobe\Adobe Substance 3D Painter\python\plugins.
    folder again. The viewer keeps a copy, so this is needed once per package (and after updates to it).
    For a single model, drop the folder with its .gltf, .bin and textures onto the view.
 3. Untick the parts you don't want to paint. Fewer parts make Painter faster.
-4. On the Liveries tab, under "Export for Substance Painter", choose "UDIMs and export...". Combine materials into UDIMs
-   if you like, then export and save the .glb file.
+4. On the Liveries tab, under "Export for Substance Painter", choose "Open export workspace". It opens in another
+   browser tab with the parts, pose and view shown now. Combine materials into UDIMs if you like, then export and
+   save the .glb file. There you can also edit materials, change the pose, and remove mesh nodes or faces (by UV island).
 
 
 2. PAINT
@@ -69,7 +70,7 @@ GOOD TO KNOW
 - To get a package's own textures as .png with their MSFS settings (.png.xml), use "Export MSFS
   textures" on the viewer's Liveries tab. The menu item of the same name in Painter exports what you
   painted.
-  For some materials only, tick them in the UDIM dialog and choose "Export textures of ticked...".
+  For some materials only, tick them in the export workspace and choose "Export textures of ticked...".
 - The Configs tab saves the current view under a name: camera, display settings, hidden parts and
   materials, moved animations and behavior variables. It is stored in your browser, per aircraft or
   model, and also works after you switch to another livery.

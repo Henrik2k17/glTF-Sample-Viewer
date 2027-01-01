@@ -25,6 +25,7 @@ import { summarizeValidation } from "./logic/validation_summary.js";
 import { TextureFolders } from "./logic/texture_folders.js";
 import { BehaviorDefs } from "./logic/behavior_defs.js";
 import { RecentPackages, copyConfigs, layoutStamp } from "./logic/recent_packages.js";
+import { MeshEditor } from "./logic/mesh_editor.js";
 import { PerfOverlay } from "./logic/perf_overlay.js";
 import {
     PackageFiles,
@@ -34,12 +35,21 @@ import {
     findLiveries,
     findPresets,
     flattenTree,
+    localFiles,
     noModelsReason,
     releaseVirtualFiles,
     scanDirectory
 } from "./logic/msfs_package.js";
 import { convertTextures, exportTextures, packageTextures, presetTextures } from "./logic/msfs_texture_export.js";
 import { countLowerLods, exportPainterLods } from "./logic/painter_lods.js";
+import {
+    WorkspaceQuery,
+    applyShown,
+    leaveOutHidden,
+    readShown,
+    requestModel,
+    serveWorkspace
+} from "./logic/painter_workspace.js";
 import {
     PreviewFolder,
     aircraftParts,
@@ -329,9 +339,10 @@ export default async () => {
 
                             state.animationIndices = [];
                             state.animationTimeOverrides.clear();
-                            if (Msfs.isMsfsAsset(gltf)) {
+                            if (Msfs.isMsfsAsset(gltf) || app.workspace !== undefined) {
                                 // MSFS animations are driven by sim variables, not played as
-                                // clips: start in the rest pose and let the user scrub them.
+                                // clips: start in the rest pose and let the user scrub them. The
+                                // export workspace poses all models like this.
                                 setupMsfsAnimations(gltf);
                             } else {
                                 app.msfsAnimationMode = false;
@@ -353,7 +364,11 @@ export default async () => {
                         setupMaterials(gltf);
                         refreshValidationSummary();
                         setupPackageTree(model);
-                        setupBehaviors(model);
+                        // the export workspace keeps the pose it was given
+                        setupBehaviors(model.workspace === undefined ? model : undefined);
+                        if (model.workspace !== undefined) {
+                            showWorkspaceModel(model.workspace);
+                        }
                         refreshViewConfigs();
 
                         uiModel.exitLoadingState();
@@ -2333,14 +2348,16 @@ export default async () => {
         animationNodes: new Set(),
         behaviorNodes: new Set(), // the clickable part under the cursor (Behavior tab)
         materialsMaterials: new Set(),
-        animationMaterials: new Set()
+        animationMaterials: new Set(),
+        meshNodes: new Set()
     };
     function refreshHighlights() {
         const empty = new Set();
         state.highlightedNodeIndices = new Set([
             ...(app.inspectorOpen ? highlights.inspectorNodes : empty),
             ...(app.animationsOpen ? highlights.animationNodes : empty),
-            ...(app.behaviorOpen ? highlights.behaviorNodes : empty)
+            ...(app.behaviorOpen ? highlights.behaviorNodes : empty),
+            ...(app.meshToolOpen ? highlights.meshNodes : empty)
         ]);
         state.highlightedMaterialIndices = new Set([
             ...(app.materialsOpen ? highlights.materialsMaterials : empty),
@@ -2432,7 +2449,12 @@ export default async () => {
     let selectionHide = false;
     // mouse button of the last viewport click (0 left, 1 middle, 2 right)
     let selectionButton = 0;
+    let ignoreNextPick = false; // see setupMeshTool
     state.selectionCallback = (pickingResult) => {
+        if (ignoreNextPick) {
+            ignoreNextPick = false;
+            return;
+        }
         if (behaviorInteractActive()) {
             behaviorClick(pickingResult, selectionButton);
             return;
@@ -2469,6 +2491,10 @@ export default async () => {
             if (found.length > 0) {
                 app.revealMsfsAnimations(found);
             }
+            return;
+        }
+        if (app.meshToolOpen) {
+            pickMeshPart(pickingResult);
             return;
         }
         if (app.materialsOpen) {
@@ -2683,7 +2709,9 @@ export default async () => {
         const gltf = state.gltf;
         const fileTextures = sourceTexturesOf(index);
         const indices = fileTextures ? [...new Set(fileTextures)] : gltf.textures.map((_, i) => i);
+        const isLeftOut = (i) => gltf.images[gltf.textures[i]?.source]?.extras?.leftOut; // see leaveOutHidden
         const textureChoices = indices
+            .filter((textureIndex) => !isLeftOut(textureIndex))
             .map((textureIndex) => ({ index: textureIndex, label: textureLabel(textureIndex) }))
             .sort((a, b) => a.label.localeCompare(b.label));
         const describeTexture = (textureIndex) => {
@@ -2712,6 +2740,7 @@ export default async () => {
         if (index === undefined || loadedMaterialJson(index) === undefined) {
             return;
         }
+        workspaceEdited = true;
         materialEditQueue = materialEditQueue.then(async () => {
             let doc = materialDocs.get(index);
             if (doc === undefined) {
@@ -2827,21 +2856,133 @@ export default async () => {
 
     // Export for Substance 3D Painter (see GltfView.exportPainterGlb). The UDIMs are kept per model.
     const painterUdimsKey = () => `painterUdims:${shownModelName()}`;
-    app.painterDialogOpened.subscribe(() => {
+    // The workspace is a browser tab of its own (logic/painter_workspace.js). Opening it again
+    // reloads that tab, which then asks for what is shown now.
+    let workspaceEdited = false; // what a reload would lose
+    app.painterWorkspaceOpened.subscribe(() => {
+        const workspace = window.open(location.pathname + WorkspaceQuery, "msfsPainterWorkspace");
+        if (workspace === null) {
+            app.error("The browser blocked the new tab. Allow pop-ups for this page and try again.", 10000);
+            return;
+        }
+        workspace.focus();
+    });
+    if (app.workspace === undefined) {
+        serveWorkspace(readWorkspaceModel);
+    }
+
+    /** What the workspace gets: the shown model and how it is shown. */
+    async function readWorkspaceModel() {
+        if (app.loadingComponent !== undefined || state.gltf === undefined || state.gltf === emptyGltf) {
+            throw new Error("The viewer tab shows no model yet. Load one there, then reload this page.");
+        }
+        await materialEditQueue;
+        const shown = {
+            ...readShown(view, state),
+            settings: readViewSettings(),
+            camera: readCamera(),
+            maxTextureSize: app.maxTextureSize,
+            materialEdits: [...materialDocs]
+                .filter(([, doc]) => doc.changed.size > 0)
+                .map(([index, doc]) => [index, writeMaterial(doc.model)])
+        };
+        if (!loadedModelSource.package) {
+            const { mainFile, additionalFiles } = loadedModelSource;
+            return { shown, source: { mainFile, additionalFiles } };
+        }
+        const { preset, items, livery, presetTextures: textures, sourceTextures, objectUrl } = msfsPackage;
+        const { id, title, group, modular } = app.packagePresets.find((entry) => entry.id === app.loadedPackagePreset);
+        return {
+            shown,
+            package: {
+                preset,
+                items,
+                livery,
+                presetTextures: textures,
+                sourceTextures,
+                files: localFiles(),
+                json: await (await fetch(objectUrl)).blob(),
+                listed: { id, title, group, modular },
+                foldersFirst: app.packageTextureFoldersFirst
+            }
+        };
+    }
+
+    /** In the workspace: loads the viewer tab's model without its hidden parts. */
+    async function loadWorkspaceModel() {
+        uiModel.goToLoadingState();
+        try {
+            const model = await requestModel();
+            applyMaxTextureSize(model.shown.maxTextureSize);
+            if (model.package === undefined) {
+                uiModel.packageModels.next({ ...model.source, workspace: model.shown });
+                return;
+            }
+            const { files, json: blob, listed, foldersFirst, ...assembled } = model.package;
+            PackageFiles.adopt(assembled.preset.files, files);
+            const json = JSON.parse(await blob.text());
+            const workspace = leaveOutHidden(json, model.shown);
+            Object.assign(msfsPackage, assembled, {
+                presetFiles: assembled.preset.files,
+                byId: new Map(flattenTree(assembled.items).map(({ item }) => [item.id, item])),
+                objectUrl: URL.createObjectURL(new Blob([JSON.stringify(json)], { type: "model/gltf+json" }))
+            });
+            app.packageTextureFoldersFirst = foldersFirst;
+            app.packagePresets = Object.freeze([listed]);
+            app.loadedPackagePreset = listed.id;
+            uiModel.packageModels.next({ mainFile: msfsPackage.objectUrl, package: true, presetId: listed.id, workspace });
+        } catch (error) {
+            console.error("Loading the export workspace failed", error);
+            app.workspaceError = error?.message ?? String(error);
+            uiModel.exitLoadingState();
+        }
+    }
+
+    /** Once it is loaded: the view, pose and material edits of the viewer tab. */
+    function showWorkspaceModel(shown) {
+        applyShown(state, shown);
+        setHiddenMaterials(shown.hiddenMaterials);
+        workspacePose = new Map(shown.animations);
+        showWorkspacePose();
+        setupMeshTool();
+        state.gltf.scenes[state.sceneIndex].applyTransformHierarchy(state.gltf);
+        applyViewSettings(shown.settings);
+        applyCamera(shown.camera);
+        refreshShownParts();
+        openPainterExport();
+        document.title = `${shownModelName()} – Substance Painter export`;
+        for (const [index, json] of shown.materialEdits) {
+            materialEditQueue = materialEditQueue
+                .then(async () => {
+                    const original = materialModel(index);
+                    const model = readMaterial(json, isMsfsGltf(state.gltf));
+                    materialDocs.set(index, { model, original, changed: changedKeys(model, original) });
+                    await view.replaceMaterial(state, index, json);
+                })
+                .catch((error) => app.error(`An edited material could not be taken over: ${error?.message ?? error}`));
+        }
+        materialEditQueue.then(() => {
+            app.materialEditedCount = materialDocs.size;
+            refreshPainterSummary();
+            redraw = true;
+        });
+    }
+
+    /** Sets up the export of the shown model. */
+    function openPainterExport() {
         app.painterUdims = [];
         try {
             app.painterUdims = JSON.parse(window.localStorage.getItem(painterUdimsKey())) ?? [];
         } catch {
             // storage may be blocked
         }
-        app.painterStatus = "";
         app.painterLodCount =
             loadedModelSource?.package === true && typeof window.showDirectoryPicker === "function"
                 ? countLowerLods(msfsPackage.items)
                 : 0;
         app.painterTexturesAvailable = loadedModelSource?.package === true && app.textureFoldersSupported;
-        app.painterDialogOpen = true;
-    });
+        app.workspaceModel = shownModelName();
+    }
     app.painterUdimsChanged.subscribe((udims) => {
         app.painterUdims = udims;
         app.painterStatus = "";
@@ -2908,7 +3049,8 @@ export default async () => {
                 items: msfsPackage.items,
                 livery: msfsPackage.livery,
                 foldersFirst: app.packageTextureFoldersFirst,
-                udims
+                udims,
+                meshEditor
             });
             // Both begin with what is shown now
             const { blob, warnings } = await view.exportPainterGlb(state, {
@@ -2973,7 +3115,7 @@ export default async () => {
         const newFolder = `${files.label.split("/").pop()}_textures`.replace(/[\\/:*?"<>|]+/g, "_");
         exportPackageTextures(paths, "textureExportStatus", newFolder);
     });
-    // From the UDIM dialog: all textures of the ticked materials, also those Painter doesn't get
+    // From the export workspace: all textures of the ticked materials, also those Painter doesn't get
     app.painterTexturesRequested.subscribe((materials) => {
         const chosen = app.painterSummary.materials.filter((material) => materials.includes(material.name));
         const indices = new Set(chosen.flatMap((material) => material.indices));
@@ -3719,6 +3861,176 @@ export default async () => {
         }
         showBehaviorFrames(behavior.data?.animations ?? []);
         behavior.rowsStale = true;
+        showWorkspacePose();
+    });
+
+    /** In the export workspace: animations not moved there stay where the viewer tab had them. */
+    let workspacePose = new Map(); // animation index -> time in seconds
+    function showWorkspacePose() {
+        for (const [index, time] of workspacePose) {
+            const entry = findMsfsAnimation(index);
+            if (!entry.manual) {
+                entry.active = true;
+                entry.frame = Math.min(entry.maxFrame, Math.max(entry.minFrame, time * app.msfsFrameRate));
+                applyMsfsAnimation(entry);
+                state.animationTimeOverrides.set(index, time); // not rounded to the frame rate
+            }
+        }
+    }
+
+    // Mesh tool of the export workspace (ui/mesh_tool.js, logic/mesh_editor.js)
+    const meshEditor = new MeshEditor(view, state);
+    function setupMeshTool() {
+        meshEditor.reset();
+        refreshMeshNodes();
+        selectMeshNodes([]);
+        // The first picking pass takes long (shaders): do it now instead of on the first click
+        ignoreNextPick = true;
+        state.selectionPositions[0] = { x: 0, y: 0 };
+        state.triggerSelection = true;
+    }
+
+    function refreshMeshNodes() {
+        app.meshNodes = Object.freeze(meshEditor.listNodes(nodeTitle));
+    }
+
+    /** What the view tints: the selected nodes, or the outlines of the selected islands. */
+    function refreshMeshHighlight() {
+        const islands = app.meshIslandsSelected;
+        const showsIslands = app.meshToolOpen && islands.length > 0;
+        highlights.meshNodes = new Set(showsIslands ? [] : app.meshNodesSelected);
+        state.overlayLines = showsIslands
+            ? [
+                  {
+                      color: [0.55, 1, 0.1],
+                      positions: meshEditor.outline(app.meshNodesSelected[0], app.meshPrimitive, islands)
+                  }
+              ]
+            : [];
+        refreshHighlights();
+    }
+
+    function selectMeshIslands(islands) {
+        app.meshIslandsSelected = islands;
+        refreshMeshHighlight();
+    }
+
+    function showMeshPrimitive(primitiveIndex) {
+        const [node] = app.meshNodesSelected;
+        app.meshPrimitive = primitiveIndex;
+        const geometry = meshEditor.geometry(node, primitiveIndex);
+        app.meshGeometry = geometry && Object.freeze(geometry);
+        app.meshIslandsRemoved = [...meshEditor.islandsRemoved(node, primitiveIndex)];
+        app.meshTexture = geometry && readMeshTexture(meshEditor.meshOf(node).primitives[primitiveIndex].material);
+        selectMeshIslands([]);
+    }
+
+    /** The base colour as the background of the UVs, unless they are transformed. */
+    function readMeshTexture(materialIndex) {
+        const material = state.gltf.materials[materialIndex];
+        const info = material?.pbrMetallicRoughness?.baseColorTexture;
+        const { UVTilingU = 1, UVTilingV = 1, UVOffsetU = 0, UVOffsetV = 0, UVRotation = 0 } = material?.msfs?.uvOptions ?? {};
+        const isPlain = [UVTilingU, UVTilingV, UVOffsetU, UVOffsetV, UVRotation].join() === "1,1,0,0,0";
+        if (info?.index === undefined || info.texCoord > 0 || info.extensions?.KHR_texture_transform || !isPlain) {
+            return undefined;
+        }
+        const result = view.readTexture(state, info.index, 1024);
+        if (result === undefined) {
+            return undefined;
+        }
+        const { width, height, pixels } = result;
+        for (let i = 3; i < pixels.length; i += 4) {
+            pixels[i] = 255;
+        }
+        const texture = new OffscreenCanvas(width, height);
+        texture.getContext("2d").putImageData(new ImageData(pixels, width, height), 0, 0);
+        return Object.freeze(texture);
+    }
+
+    function selectMeshNodes(nodes, primitiveIndex = undefined) {
+        const wanted = new Set(nodes);
+        const rows = app.meshNodes.filter(({ index }) => wanted.has(index));
+        const listed = new Set(rows.map(({ index }) => index));
+        app.meshNodesSelected = nodes.filter((index) => listed.has(index));
+        app.meshGeometry = undefined;
+        app.meshTexture = undefined;
+        app.meshIslandsSelected = [];
+        app.meshIslandsRemoved = [];
+        if (rows.length === 1 && !rows[0].removed) {
+            showMeshPrimitive(primitiveIndex ?? rows[0].parts[0].primitive);
+        } else {
+            refreshMeshHighlight();
+        }
+    }
+
+    /** A click selects the node, another click on it the island there. */
+    function pickMeshPart({ node, primitiveIndex, position }) {
+        const index = node?.gltfObjectIndex;
+        const selected = app.meshNodesSelected;
+        if (index === undefined) {
+            if (!selectionAdditive) {
+                selectMeshNodes([]);
+            }
+            return;
+        }
+        const isOnly = selected.length === 1 && selected[0] === index;
+        if (isOnly && (!selectionAdditive || app.meshIslandsSelected.length > 0)) {
+            const others = primitiveIndex === app.meshPrimitive && selectionAdditive ? app.meshIslandsSelected : [];
+            if (primitiveIndex !== app.meshPrimitive) {
+                showMeshPrimitive(primitiveIndex);
+            }
+            const island = meshEditor.islandAt(index, primitiveIndex, position);
+            if (island !== undefined) {
+                selectMeshIslands(
+                    others.includes(island) ? others.filter((other) => other !== island) : [...others, island]
+                );
+            }
+            return;
+        }
+        if (!selectionAdditive) {
+            selectMeshNodes([index], primitiveIndex);
+        } else {
+            selectMeshNodes(selected.includes(index) ? selected.filter((other) => other !== index) : [...selected, index]);
+        }
+        app.revealMeshNode(index);
+    }
+
+    function editMesh(edit) {
+        if (app.exporting) {
+            return; // it reads the meshes until the end
+        }
+        edit();
+        workspaceEdited = true;
+        refreshShownParts();
+        redraw = true;
+    }
+
+    app.meshNodeSelectionChanged.subscribe((nodes) => selectMeshNodes(nodes));
+    app.meshPrimitiveChanged.subscribe((primitiveIndex) => showMeshPrimitive(primitiveIndex));
+    app.meshIslandSelectionChanged.subscribe((islands) => selectMeshIslands(islands));
+    app.meshNodesEdited.subscribe(({ nodes, removed }) =>
+        editMesh(() => {
+            meshEditor.setNodesRemoved(nodes, removed);
+            refreshMeshNodes();
+            selectMeshNodes(app.meshNodesSelected);
+        })
+    );
+    app.meshIslandsEdited.subscribe(({ islands, removed }) =>
+        editMesh(() => {
+            const [node] = app.meshNodesSelected;
+            meshEditor.setIslandsRemoved(node, app.meshPrimitive, islands, removed);
+            app.meshIslandsRemoved = [...meshEditor.islandsRemoved(node, app.meshPrimitive)];
+            refreshMeshNodes();
+            selectMeshIslands([]);
+        })
+    );
+    app.$watch("meshToolOpen", () => {
+        if (app.meshToolOpen) {
+            refreshMeshNodes(); // materials may be hidden now
+            selectMeshNodes(app.meshNodesSelected, app.meshPrimitive);
+        } else {
+            refreshMeshHighlight();
+        }
     });
 
     let lastMsfsTick = undefined;
@@ -3754,6 +4066,9 @@ export default async () => {
             entry.frame = Math.min(entry.maxFrame, Math.max(entry.minFrame, frame));
             state.animationTimeOverrides.set(entry.index, entry.frame / app.msfsFrameRate);
             advanced = true;
+        }
+        if (advanced && state.overlayLines.length > 0) {
+            refreshMeshHighlight(); // the outlines move along
         }
         return advanced;
     };
@@ -3791,17 +4106,44 @@ export default async () => {
         };
     }
 
+    const readViewSettings = () => Object.fromEntries(Object.keys(configSettings).map((name) => [name, app[name]]));
+
+    function applyViewSettings(settings) {
+        for (const [name, changed] of Object.entries(configSettings)) {
+            const value = settings[name];
+            const unknown = value === undefined || (name === "selectedEnvironment" && app.environments[value] === undefined);
+            if (!unknown && app[name] !== value) {
+                app[name] = value;
+                changed.next(value);
+            }
+        }
+    }
+
+    function readCamera() {
+        const camera = state.userCamera;
+        return {
+            yaw: camera.rotAroundY,
+            pitch: camera.rotAroundX,
+            distance: camera.distance,
+            target: [...camera.getTarget()]
+        };
+    }
+
+    function applyCamera({ yaw, pitch, distance, target }) {
+        const camera = state.userCamera;
+        camera.rotAroundY = yaw;
+        camera.rotAroundX = pitch;
+        camera.setRotation(yaw, pitch);
+        camera.setDistanceFromTarget(distance, target);
+        camera.fitCameraPlanesToExtents(camera.sceneExtents.min, camera.sceneExtents.max);
+        redraw = true;
+    }
+
     function readViewConfig() {
         const keys = configKeys();
-        const camera = state.userCamera;
         const config = {
-            settings: Object.fromEntries(Object.keys(configSettings).map((name) => [name, app[name]])),
-            camera: {
-                yaw: camera.rotAroundY,
-                pitch: camera.rotAroundX,
-                distance: camera.distance,
-                target: [...camera.getTarget()]
-            },
+            settings: readViewSettings(),
+            camera: readCamera(),
             hiddenParts: app.packageRows.filter((row) => !row.visible).map((row) => keys.items.get(row.id)),
             hiddenMaterials: app.materialsHidden.map((index) => keys.materials[index]),
             isolatedMaterial: app.materialIsolate ? keys.materials[app.materialsSelected] : undefined
@@ -3840,14 +4182,7 @@ export default async () => {
             return indices;
         };
 
-        for (const [name, changed] of Object.entries(configSettings)) {
-            const value = config.settings[name];
-            const unknown = value === undefined || (name === "selectedEnvironment" && app.environments[value] === undefined);
-            if (!unknown && app[name] !== value) {
-                app[name] = value;
-                changed.next(value);
-            }
-        }
+        applyViewSettings(config.settings);
 
         const itemIds = [...keys.items.keys()];
         const hiddenIds = new Set(indicesOf([...keys.items.values()], config.hiddenParts).map((index) => itemIds[index]));
@@ -3898,14 +4233,7 @@ export default async () => {
             }
         }
 
-        const { yaw, pitch, distance, target } = config.camera;
-        const camera = state.userCamera;
-        camera.rotAroundY = yaw;
-        camera.rotAroundX = pitch;
-        camera.setRotation(yaw, pitch);
-        camera.setDistanceFromTarget(distance, target);
-        camera.fitCameraPlanesToExtents(camera.sceneExtents.min, camera.sceneExtents.max);
-        redraw = true;
+        applyCamera(config.camera);
         return missing;
     }
 
@@ -4035,4 +4363,10 @@ export default async () => {
 
     // After this start executing animation loop.
     window.requestAnimationFrame(update);
+
+    if (app.workspace !== undefined) {
+        // opening the workspace again from the viewer reloads it
+        window.addEventListener("beforeunload", (event) => (app.exporting || workspaceEdited) && event.preventDefault());
+        loadWorkspaceModel();
+    }
 };

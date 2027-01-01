@@ -98,7 +98,7 @@
         </div>
         <div id="app"> 
             <!-- UI -->
-                <div class="canvasUIMaximize">
+                <div class="canvasUIMaximize" v-if="!workspace">
                     <img v-bind:src="[uiVisible ? 'assets/ui/Icon_Expand.svg' : 'assets/ui/Icon_Collapse.svg']"
                         @click="toggleUI()" ref="fullscreenIcon" class="maximizeCanvasIcon" width="30px"
                         v-show='!(isMobile && tabContentHidden === false) && !noUI'
@@ -106,7 +106,7 @@
                 </div>  
             <div class="column" v-show='uiVisible'>
                     <!--Drop Area -->
-                    <div v-bind:class="[showDropDownOverlay ? '' : 'is-hidden']" id="dropZone"
+                    <div v-bind:class="[showDropDownOverlay && !workspace ? '' : 'is-hidden']" id="dropZone"
                         style="pointer-events: none;">
                         <div class="is-overlay is-dropAreaCard is-flex" style="z-index: 999;">
                             <div class="box has-text-centered">
@@ -123,7 +123,7 @@
                         </div>
                     </div>
                     <!-- Tabs -->
-                    <b-tabs id="tabsContainer" 
+                    <b-tabs id="tabsContainer" v-if="!workspace" 
                         vertical position="is-right" 
                         v-model="activeTabIndex"
                         v-bind:class="[tabContentHidden ? 'is-flex-wrap-nowrap hideTabs tabsContainer' : 'is-flex-wrap-nowrap tabsContainer', { materialsWide: !tabContentHidden && (activeTab === 8 || activeTab === 12) }]" 
@@ -384,14 +384,14 @@
                                     <p class="textureFoldersInfo">
                                         Saves the visible parts in their current pose as a .glb with one texture set per material or UDIM, including ambient occlusion.
                                         Open it in Painter with the plugin from the painter folder, which also corrects the colors of transparent materials.
+                                        UDIMs and the export are in a workspace in another browser tab, which shows only the parts visible now.
                                     </p>
                                     <p class="textureFoldersInfo" v-if="painterSummary">
                                         {{ painterSummary.materials.length }} materials, {{ painterSummary.triangles.toLocaleString("en-US") }} triangles.
                                         <span v-if="painterSummary.triangles > 10000000">Adobe recommends at most 10 million: hide the parts you don't want to paint.</span>
                                     </p>
                                     <button class="button is-small is-rounded is-outlined" v-bind:disabled="exporting || !painterSummary"
-                                        v-on:click="painterDialogOpened.next()">UDIMs and export…</button>
-                                    <p class="packageStatus" v-if="painterStatus">{{ painterStatus }}</p>
+                                        v-on:click="painterWorkspaceOpened.next()">Open export workspace</button>
                                 </div>
 
                                 <!-- Export of a package's compiled textures as source images -->
@@ -721,128 +721,7 @@
                                 <img src="assets/ui/Navigation_right_20px.svg" class="tabNavigationIcon" width="30px"
                                     @click="collapseActiveTab($event, 3)">
                                 <h2 class="title is-spaced" style="margin-bottom: 0.5em;">Animations</h2>
-                                <!-- MSFS models: animations are positioned by frame, like a sim variable drives them -->
-                                <template v-if="msfsAnimationMode">
-                                    <label class="subtitle">MSFS Animations</label>
-                                    <p class="msfsAnimInfo">{{ msfsAnimations.length }} animations &middot; {{ msfsFrameRate }} fps &middot; untouched animations follow their behavior (packages) or stay in their rest pose; moved ones hold until reset. Click a part in the view to find its animations, Ctrl/Shift-click to add more.</p>
-
-                                    <!-- Control dock for the selected animation(s) -->
-                                    <div class="msfsAnimDock">
-                                        <template v-if="selectedMsfsAnimations.length > 0">
-                                            <div class="msfsAnimDockTitle" v-if="selectedMsfsAnimations.length === 1">
-                                                <span class="msfsAnimDockGroup" v-if="selectedMsfsAnimations[0].group !== 'Other'">{{ selectedMsfsAnimations[0].group }} &rsaquo; </span>{{ selectedMsfsAnimations[0].short }}
-                                            </div>
-                                            <div class="msfsAnimDockTitle" v-else>
-                                                {{ selectedMsfsAnimations.length }} animations
-                                                <div class="msfsAnimDockNames">{{ selectedMsfsAnimations.map((entry) => entry.short).join(', ') }}</div>
-                                            </div>
-                                            <div class="msfsAnimDockControls">
-                                                <button class="button is-small msfsAnimBtn" title="To the first frame" v-on:click="msfsAnimationControl.next({ action: 'start' })">&#9198;</button>
-                                                <button class="button is-small msfsAnimBtn" title="One frame back" v-on:click="msfsAnimationControl.next({ action: 'step', delta: -1 })">&#9664;&#8203;|</button>
-                                                <button class="button is-small msfsAnimBtn msfsAnimPlayBtn" v-bind:title="msfsDockPlaying ? 'Pause' : 'Play'"
-                                                    v-on:click="msfsAnimationControl.next({ action: 'play' })">{{ msfsDockPlaying ? '&#10074;&#10074;' : '&#9654;' }}</button>
-                                                <button class="button is-small msfsAnimBtn" title="One frame forward" v-on:click="msfsAnimationControl.next({ action: 'step', delta: 1 })">|&#8203;&#9654;</button>
-                                                <button class="button is-small msfsAnimBtn" title="To the last frame" v-on:click="msfsAnimationControl.next({ action: 'end' })">&#9197;</button>
-                                                <span class="msfsAnimDockFrame" v-if="selectedMsfsAnimations.length === 1">
-                                                    <input type="number" class="msfsAnimFrameInput" step="1"
-                                                        v-bind:min="selectedMsfsAnimations[0].minFrame" v-bind:max="selectedMsfsAnimations[0].maxFrame"
-                                                        v-bind:value="Math.round(selectedMsfsAnimations[0].frame)"
-                                                        v-on:change="msfsAnimationControl.next({ action: 'frame', frame: Number($event.target.value) })">
-                                                    / {{ selectedMsfsAnimations[0].maxFrame }}
-                                                </span>
-                                                <span class="msfsAnimDockFrame" v-else>{{ Math.round(msfsDockProgress * 100) }}%</span>
-                                                <button class="button is-small msfsAnimBtn msfsAnimResetBtn" title="Reset: back to its behavior or the rest pose"
-                                                    v-on:click="msfsAnimationReset.next(msfsAnimationSelected)">&#8634;</button>
-                                            </div>
-                                            <input v-if="selectedMsfsAnimations.length === 1" type="range" class="msfsAnimSlider"
-                                                v-bind:min="selectedMsfsAnimations[0].minFrame" v-bind:max="selectedMsfsAnimations[0].maxFrame" step="1"
-                                                v-bind:value="selectedMsfsAnimations[0].frame"
-                                                v-on:input="msfsAnimationControl.next({ action: 'frame', frame: Number($event.target.value) })">
-                                            <input v-else type="range" class="msfsAnimSlider" min="0" max="1" step="0.001"
-                                                v-bind:value="msfsDockProgress"
-                                                v-on:input="msfsAnimationControl.next({ action: 'progress', value: Number($event.target.value) })">
-                                            <div class="msfsAnimDockOptions">
-                                                <div class="select is-small">
-                                                    <select v-model="msfsPlayMode" title="What happens at the last frame">
-                                                        <option value="once">Play once</option>
-                                                        <option value="loop">Loop</option>
-                                                        <option value="pingpong">Ping-pong</option>
-                                                    </select>
-                                                </div>
-                                                <label class="checkbox" title="Tint the parts the selected animations move">
-                                                    <input type="checkbox" v-model="msfsAnimationHighlight"
-                                                        v-on:change="msfsAnimationControl.next({ action: 'highlight' })"> Highlight parts
-                                                </label>
-                                                <a class="msfsAnimClear" v-on:click="msfsAnimationSelectionChanged.next([])">Clear</a>
-                                            </div>
-                                        </template>
-                                        <p v-else class="msfsAnimDockHint">
-                                            {{ msfsAnimationPickInfo || 'Select an animation below (Ctrl/Shift-click for several), or click a part in the view.' }}
-                                        </p>
-                                    </div>
-
-                                    <div class="msfsAnimToolbar">
-                                        <input class="input is-small" type="search" placeholder="Filter by name" v-model="msfsAnimationFilter">
-                                        <label class="checkbox msfsAnimActiveOnly" title="Only animations that are not in their rest pose">
-                                            <input type="checkbox" v-model="msfsAnimationActiveOnly"> Active
-                                        </label>
-                                    </div>
-                                    <div class="msfsAnimToolbar msfsAnimToolbarButtons">
-                                        <button class="button is-small is-rounded is-outlined" title="Select all animations shown in the list"
-                                            v-bind:disabled="visibleMsfsAnimations.length === 0" v-on:click="selectShownMsfsAnimations()">Select shown</button>
-                                        <button class="button is-small is-rounded is-outlined" v-on:click="msfsAnimationReset.next(undefined)">Reset all</button>
-                                    </div>
-
-                                    <div class="msfsAnimList">
-                                        <template v-for="group in msfsAnimationGroups" v-bind:key="group.name">
-                                            <div class="msfsAnimGroup" v-if="msfsAnimationGroups.length > 1" v-on:click="toggleMsfsAnimationGroup(group.name)">
-                                                <span class="msfsAnimGroupToggle">{{ group.open ? '&#9662;' : '&#9656;' }}</span>
-                                                <span class="msfsAnimGroupName">{{ group.name }}</span>
-                                                <span class="msfsAnimGroupCount">{{ group.entries.length === group.count ? group.count : group.entries.length + ' / ' + group.count }}</span>
-                                            </div>
-                                            <template v-if="group.open">
-                                                <div v-for="entry in group.entries" v-bind:key="entry.index" v-bind:id="'msfsAnimRow' + entry.index"
-                                                    class="msfsAnimRow" v-bind:title="entry.title"
-                                                    v-bind:class="{ msfsAnimRowSelected: msfsAnimationSelected.includes(entry.index), msfsAnimRowActive: entry.active }"
-                                                    v-on:click="selectMsfsAnimation(entry.index, $event)">
-                                                    <span class="msfsAnimRowName">{{ entry.short }}</span>
-                                                    <span class="msfsAnimRowPlaying" v-if="entry.playing">&#9654;</span>
-                                                    <span class="msfsAnimRowBar" v-bind:title="Math.round(entry.frame) + ' / ' + entry.maxFrame">
-                                                        <span v-bind:style="{ width: msfsAnimationProgress(entry) + '%' }"></span>
-                                                    </span>
-                                                </div>
-                                            </template>
-                                        </template>
-                                        <p v-if="msfsAnimationGroups.length === 0" class="msfsAnimInfo">No matching animations.</p>
-                                    </div>
-                                </template>
-                                <template v-if="!msfsAnimationMode">
-                                <label class="subtitle">Animation Controls</label>
-                                <!-- Play/Pause and Reset buttons -->
-                                <div style="display: flex; gap: 1em; align-items: center; margin-bottom: 1.5em; margin-top: 1em;">
-                                    <toggle-button v-on:buttonclicked="animationPlayChanged.next($event)" ontext="Pause" offtext="Play"
-                                        v-model="animationState"
-                                        v-bind:style="[animations.length == 0 ? {'display': 'none'} : {}]"
-                                        btn-class="round-green-btn">
-                                    </toggle-button>
-                                    <!-- Reset button -->
-                                    <button class="button is-rounded reset-btn-green" style="border: 1.5px solid #87c540; color: #f2f2f2; background: transparent; min-width: 70px;"
-                                        v-on:click="animationResetChanged.next($event)" v-bind:style="[animations.length == 0 ? {'display': 'none'} : {}]">
-                                        Reset
-                                    </button>
-                                </div>
-                                <!-- Hide if no animations -->
-                                <label class="subtitle" v-bind:style="[animations.length != 0 ? {'display': 'none'} : {}]">No animations available</label>
-                                <b-field label="Animations"
-                                    v-bind:style="[animations.length == 0 ? {'display': 'none'} : {}]">
-                                    <div v-for="animation in animations" v-bind:key="animation.index" style="margin-bottom: 0.5em;">
-                                        <b-checkbox v-model="selectedAnimations" :native-value="animation.index"
-                                            :disabled="disabledAnimations.includes(animation.index)">
-                                            {{ animation.title }}
-                                        </b-checkbox>
-                                    </div>
-                                </b-field>
-                                </template>
+                                <animations-panel v-bind:app="$root"></animations-panel>
                             </div>
                         </b-tab-item>
 
@@ -936,128 +815,7 @@
                                 <img src="assets/ui/Navigation_right_20px.svg" class="tabNavigationIcon" width="30px"
                                     @click="collapseActiveTab($event, 8)">
                                 <h2 class="title is-spaced" style="margin-bottom: 0.5em;">Materials</h2>
-                                <p class="inspectorInfo">{{ visibleMaterials.length }} of {{ materialsList.length }} materials &middot; click a part in the view to select its material, Alt+click to hide it</p>
-                                <details class="inspectorSummary" open v-if="materialTypes.length > 0">
-                                    <summary>Material types ({{ materialTypes.length }})</summary>
-                                    <label class="materialType" v-for="type in materialTypes" v-bind:key="type.name"
-                                        v-bind:title="type.name === 'Invisible' ? 'Show the invisible and collision meshes (same as the switch in the Advanced Controls)' : 'Show the parts with materials of this type'">
-                                        <input type="checkbox" v-bind:checked="type.shown === type.count" v-bind:indeterminate="type.shown > 0 && type.shown < type.count"
-                                            v-on:change="setMaterialTypeShown(type.name, $event.target.checked)">
-                                        <span class="materialGroupName">{{ type.name }}</span>
-                                        <span class="materialCount">{{ type.shown === type.count ? type.count : type.shown + ' of ' + type.count }}</span>
-                                    </label>
-                                </details>
-                                <div class="inspectorToolbar">
-                                    <input class="input is-small" type="search" placeholder="Filter by name, type or texture file" v-model="materialsFilter">
-                                    <button v-if="materialsHidden.length > 0" class="button is-small is-rounded is-outlined"
-                                        title="Show the parts of all hidden materials again"
-                                        v-on:click="materialHiddenChanged.next([])">Show all ({{ materialsHidden.length }})</button>
-                                </div>
-                                <div class="materialListOptions">
-                                    <label class="checkbox" title="Only list materials of parts that are shown (hidden attachments and nodes are left out; materials hidden here stay listed)">
-                                        <input type="checkbox" v-model="materialsVisibleOnly"> Visible parts only
-                                    </label>
-                                    <template v-if="materialGroupCount > 0">
-                                        <button class="button is-small is-text" v-on:click="setMaterialGroupsCollapsed(false)">Expand</button>
-                                        <button class="button is-small is-text" v-on:click="setMaterialGroupsCollapsed(true)">Collapse</button>
-                                    </template>
-                                </div>
-                                <div class="inspectorTree materialList">
-                                    <template v-for="entry in materialDisplayRows" v-bind:key="entry.key">
-                                    <div v-if="entry.type === 'group'" class="materialGroup" v-bind:title="entry.group.label"
-                                        v-on:click="toggleMaterialGroup(entry.group.key)">
-                                        <span class="packageTwisty">{{ entry.collapsed ? '&#9656;' : '&#9662;' }}</span>
-                                        <span class="materialGroupName">{{ entry.group.label }}</span>
-                                        <span class="materialCount">{{ entry.count }}</span>
-                                    </div>
-                                    <div v-else v-bind:id="'materialRow' + entry.row.index"
-                                        class="inspectorRow" v-bind:class="{ inspectorRowSelected: entry.row.index === materialsSelected, materialRowHidden: materialsHidden.includes(entry.row.index) }"
-                                        v-bind:title="entry.row.code ? entry.row.name + ' (' + entry.row.code + ')' : entry.row.name"
-                                        v-on:click="materialSelectionChanged.next(entry.row.index)">
-                                        <span class="materialVisibility" v-bind:title="materialsHidden.includes(entry.row.index) ? 'Hidden: click to show its parts' : 'Click to hide the parts using this material'"
-                                            v-on:click.stop="setMaterialHidden(entry.row.index, !materialsHidden.includes(entry.row.index))">
-                                            <svg v-if="!materialsHidden.includes(entry.row.index)" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
-                                            <svg v-else viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-7 0-11-7-11-7a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 7 11 7a18.5 18.5 0 0 1-2.16 3.19M1 1l22 22"/></svg>
-                                        </span>
-                                        <span class="materialIndex">{{ entry.row.index }}</span>
-                                        <span class="inspectorName">{{ entry.row.name }}</span>
-                                        <span v-if="entry.row.missing > 0" class="inspectorBadge inspectorBadge-tag" title="Textures that could not be loaded">{{ entry.row.missing }} missing</span>
-                                        <span v-for="badge in entry.row.badges" v-bind:key="badge" class="inspectorBadge">{{ badge }}</span>
-                                        <span v-if="entry.row.nodeCount === 0" class="inspectorBadge" title="Not used by any node">unused</span>
-                                        <span class="materialCount" title="Textures">{{ entry.row.textureCount }} tex</span>
-                                    </div>
-                                    </template>
-                                </div>
-                                <template v-if="materialsSelectedRow">
-                                    <div class="inspectorDetailsHeader">
-                                        <span class="inspectorDetailsName" v-bind:title="materialsSelectedRow.name">{{ materialsSelectedRow.name }}</span>
-                                        <button class="button is-small is-rounded is-outlined" v-on:click="materialSelectionChanged.next(undefined)">Clear</button>
-                                    </div>
-                                    <div class="materialViewOptions">
-                                        <label class="checkbox" title="Tint the parts using this material (colour as set in the Display tab)">
-                                            <input type="checkbox" v-model="materialHighlight"
-                                                v-on:change="materialViewChanged.next({ highlight: materialHighlight, isolate: materialIsolate })">
-                                            Highlight
-                                        </label>
-                                        <label class="checkbox" title="Show only the parts using this material">
-                                            <input type="checkbox" v-model="materialIsolate"
-                                                v-on:change="materialViewChanged.next({ highlight: materialHighlight, isolate: materialIsolate })">
-                                            Isolate
-                                        </label>
-                                        <label class="checkbox" title="Do not draw the parts using this material (Alt+click a part in the view does the same)">
-                                            <input type="checkbox" v-bind:checked="materialsHidden.includes(materialsSelected)"
-                                                v-on:change="setMaterialHidden(materialsSelected, $event.target.checked)">
-                                            Hide
-                                        </label>
-                                    </div>
-                                    <!-- Material editor in the layout of the MSFS 2024 material in 3ds Max (logic/msfs_material_editor.js) -->
-                                    <div class="maxSaveBar" v-if="materialsList.length > 0">
-                                        <span class="maxSaveCount">{{ materialEditedCount }} edited material(s)</span>
-                                        <button class="maxButton" v-bind:disabled="materialEditedCount === 0"
-                                            title="Write the edited materials into their .gltf files in a folder you choose (the package root, or the folder of the .gltf); each file is copied to .bak first"
-                                            v-on:click="materialSaveRequested.next('folder')">Save to folder…</button>
-                                        <button class="maxButton" v-bind:disabled="materialEditedCount === 0"
-                                            title="Download the .gltf files with the edited materials"
-                                            v-on:click="materialSaveRequested.next('download')">Download</button>
-                                    </div>
-                                    <div class="maxEditor" v-if="materialEditor">
-                                        <material-editor v-bind:editor="materialEditor" v-bind:edited="materialEdited" v-bind:rollouts="materialRollouts"
-                                            v-model:texture-size="materialTextureSize" note="Edited (shown live; use Save to folder or Download to write it into the file)."
-                                            v-on:param="materialParamChanged.next($event)" v-on:type="materialTypeChanged.next($event)" v-on:texture="materialTextureAssigned.next($event)"
-                                            v-on:open="materialTextureOpened.next($event)" v-on:toggle="materialTextureToggled.next($event)" v-on:reset="materialReset.next(materialsSelected)"></material-editor>
-
-                                        <div class="maxRollout">
-                                            <div class="maxRolloutHeader" v-on:click="materialRollouts.info = !materialRollouts.info">
-                                                <span class="maxTwisty">{{ materialRollouts.info ? '&#9662;' : '&#9656;' }}</span> Info (material {{ materialsSelected }})
-                                            </div>
-                                            <div class="maxRolloutBody" v-show="materialRollouts.info">
-                                                <table class="inspectorTable">
-                                                    <tr v-for="(row, rowIndex) in materialInfo" v-bind:key="rowIndex" v-bind:title="row[2]">
-                                                        <th>{{ row[0] }}</th>
-                                                        <td>{{ row[1] }}</td>
-                                                    </tr>
-                                                </table>
-                                            </div>
-                                        </div>
-
-                                        <div class="maxRollout">
-                                            <div class="maxRolloutHeader" v-on:click="materialRollouts.users = !materialRollouts.users">
-                                                <span class="maxTwisty">{{ materialRollouts.users ? '&#9662;' : '&#9656;' }}</span> Used by ({{ materialUsers.length }} nodes)
-                                            </div>
-                                            <div class="maxRolloutBody" v-show="materialRollouts.users">
-                                                <p v-if="materialUsers.length === 0" class="inspectorInfo">No node uses this material.</p>
-                                                <div class="materialUsers">
-                                                    <div v-for="user in materialUsers" v-bind:key="user.nodeIndex" class="inspectorRow"
-                                                        v-bind:title="'Show ' + user.name + ' in the Inspector'"
-                                                        v-on:click="showInspectorNode(user.nodeIndex)">
-                                                        <span class="inspectorName">{{ user.name }}</span>
-                                                        <span class="inspectorBadge" v-if="user.primitives > 1">{{ user.primitives }} primitives</span>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </template>
+                                <materials-panel v-bind:app="$root"></materials-panel>
                             </div>
                         </b-tab-item>
 
@@ -1338,12 +1096,17 @@
 
                     </b-tabs>
 
-                    <painter-dialog v-if="painterDialogOpen && painterSummary" v-bind:udims="painterUdims" v-on:update:udims="painterUdimsChanged.next($event)" v-model:texture-size="painterTextureSize"
-                        v-bind:materials="painterSummary.materials" v-bind:exporting="exporting" v-bind:status="painterStatus"
+                    <painter-workspace v-if="workspace === 'painter'" v-model:tool="workspaceTool" v-bind:model="painterSummary ? workspaceModel : ''" v-bind:error="workspaceError"
+                        v-bind:udims="painterUdims" v-on:update:udims="painterUdimsChanged.next($event)" v-model:texture-size="painterTextureSize"
+                        v-bind:materials="painterSummary?.materials ?? []" v-bind:triangles="painterSummary?.triangles" v-bind:exporting="exporting" v-bind:status="painterStatus"
                         v-bind:lod-count="painterLodCount" v-bind:with-lods="painterWithLods" v-on:update:with-lods="painterLodsChosen.next($event)"
                         v-bind:textures-available="painterTexturesAvailable" v-bind:textures-running="textureExportRunning"
                         v-on:export-textures="painterTexturesRequested.next($event)" v-on:cancel-textures="textureExportCancelled.next()"
-                        v-on:export="exportPainterRequested.next()" v-on:close="painterDialogOpen = false"></painter-dialog>
+                        v-on:export="exportPainterRequested.next()">
+                        <template #materials><materials-panel v-bind:app="$root"></materials-panel></template>
+                        <template #animations><animations-panel v-bind:app="$root"></animations-panel></template>
+                        <template #mesh><mesh-tool v-bind:app="$root"></mesh-tool></template>
+                    </painter-workspace>
 
                     <livery-dialog v-if="liveryDialogOpen" v-bind:form="liveryForm" v-bind:choices="liveryChoices" v-bind:check="liveryCheck"
                         v-bind:exporting="exporting" v-bind:status="liveryStatus"

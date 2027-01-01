@@ -1,8 +1,10 @@
 // The lower LODs of the Painter export, X_LOD<n>.glb next to X.glb. The projection tool ("Baker")
 // cuts them like X.glb, because decals made from LOD 0 disappear in the surface of the others.
 // Its docs/lod-files.md describes the files. They have what X.glb has: the parts shown, in the
-// same place and pose, with the same materials; only the textures are empty.
+// same place and pose, with the same materials and without the faces removed with the mesh tool;
+// only the textures are empty.
 
+import { applyToLod } from "./mesh_editor.js";
 import { assembleLod, flattenTree } from "./msfs_package.js";
 
 const MaxLod = 9;
@@ -19,8 +21,9 @@ const itemKey = ({ extras, name }) => keyOf(extras?.msfsPackageItem, name);
  * @param {GltfView} view
  * @param {GltfState} state
  * @param {object[]} items of the preset, see assemblePreset
+ * @param {MeshEditor} meshEditor
  */
-function takeSnapshot(view, state, items) {
+function takeSnapshot(view, state, items, meshEditor) {
     const { gltf, hiddenMaterialIndices, isolatedMaterialIndices } = state;
     const { shownNodes, isPrimitiveShown } = view.exportOptions(state);
 
@@ -55,11 +58,12 @@ function takeSnapshot(view, state, items) {
             return [id, { matrix: Array.from(node.worldTransform), visible: shownNodes.has(node) }];
         })
     );
-    return { wanted, nodes, materials, poses, placements };
+    const meshEdits = meshEditor.snapshot(nodeKey, itemKey);
+    return { wanted, nodes, materials, poses, placements, meshEdits };
 }
 
 /** The state for a loaded LOD that shows of it what the snapshot has. */
-function lodState(view, state, gltf, { nodes, materials, poses }) {
+function lodState(view, state, gltf, { nodes, materials, poses, meshEdits }) {
     const own = view.createState();
     own.gltf = gltf;
     own.renderingParameters = state.renderingParameters;
@@ -80,6 +84,7 @@ function lodState(view, state, gltf, { nodes, materials, poses }) {
         }
     });
     view.applyPose(own);
+    applyToLod(meshEdits, view, own, nodeKey, itemKey);
     return own;
 }
 
@@ -102,10 +107,11 @@ function countLowerLods(items) {
  * @param {object} [options.livery]
  * @param {boolean} options.foldersFirst
  * @param {object[]} options.udims see exportPainterGlb
+ * @param {MeshEditor} options.meshEditor
  * @returns {AsyncGenerator<{lod: number, blob: Blob}>} one file per LOD that has visible geometry
  */
-function exportPainterLods({ view, resourceLoader, state, preset, items, livery, foldersFirst, udims }) {
-    const snapshot = takeSnapshot(view, state, items);
+function exportPainterLods({ view, resourceLoader, state, preset, items, livery, foldersFirst, udims, meshEditor }) {
+    const snapshot = takeSnapshot(view, state, items, meshEditor);
     const { materials: reference } = view.summarizePainterGlb(state);
     const count = countLowerLods(items);
     return (async function* () {
