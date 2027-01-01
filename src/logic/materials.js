@@ -242,7 +242,7 @@ function getShownParts(gltf, sceneIndex) {
     const skins = new Set();
     const visit = (nodeIndex) => {
         const node = gltf.nodes[nodeIndex];
-        if (node === undefined || node.extensions?.KHR_node_visibility?.visible === false) {
+        if (node === undefined || node.isOverlay || node.extensions?.KHR_node_visibility?.visible === false) {
             return;
         }
         nodes.add(nodeIndex);
@@ -276,10 +276,10 @@ function getShownParts(gltf, sceneIndex) {
 function buildMaterialList(gltf, groupOf, typeOf) {
     const usage = getMaterialUsage(gltf);
     // The renderer appends a default material for primitives without one; list it only if used.
-    const defaultIndex = gltf.materials.length - 1;
+    const isDefault = ({ gltfObjectIndex }) => gltfObjectIndex === undefined;
     return gltf.materials
         .map((material, index) => ({ material, index }))
-        .filter(({ index }) => index !== defaultIndex || usage.has(index))
+        .filter(({ material, index }) => !isDefault(material) || usage.has(index))
         .map(({ material, index }) => {
             const slots = getMaterialTextureSlots(gltf, index).map(({ slot }) => slot);
             const badges = [];

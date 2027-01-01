@@ -131,7 +131,6 @@ const appCreated = createApp({
             decalFileRemoved: new Subject(), // name of the .glb
             decalsChanged: new Subject(), // the changed fields of decals
             decalTexturesChosen: new Subject(), // { id: of the material, files }, assigned by name
-            decalPreviewRequested: new Subject(),
             decalExportRequested: new Subject(),
             decals: undefined,
             decalBase: undefined, // title of the livery whose models are extended

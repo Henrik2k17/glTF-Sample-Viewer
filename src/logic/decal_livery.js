@@ -19,11 +19,10 @@
 
 import { CompiledModel, localMatrix, multiplyMatrices } from "./msfs_compiled_writer.js";
 import { readMaterial, writeMaterial } from "./msfs_material_model.js";
-import { lodGltfs, normalizePath } from "./msfs_package.js";
+import { lodGltfs, mergeHost, normalizePath } from "./msfs_package.js";
 import { materialTextureSlots, sourceTextureXml } from "./msfs_texture_xml.js";
 
 const NamePrefix = "LIV_";
-const PreviewFolder = "liveries/viewer/decal_preview"; // of the livery made to look at the decals
 const GlbMagic = 0x46546c67;
 const JsonChunk = 0x4e4f534a;
 const BinaryChunk = 0x004e4942;
@@ -156,9 +155,6 @@ function aircraftParts(nodes, items) {
     const names = new Set();
     nodes.forEach((node, index) => {
         const { path, index: sourceIndex, item } = node.extras?.msfsSource ?? {};
-        if (path?.toLowerCase().includes(`/${PreviewFolder}/`)) {
-            return;
-        }
         [node.name, uniqueId(node)].filter(Boolean).forEach((name) => names.add(name));
         if (node.mesh === undefined || path === undefined || /\/liveries\//i.test(path)) {
             return;
@@ -169,6 +165,7 @@ function aircraftParts(nodes, items) {
     return {
         parts,
         names,
+        hostsOfTag,
         items: [...items.values()],
         describeTags,
         modelXml: new Map([...hostsOfTag].map(([tag, [host]]) => [tag, host.path]))
@@ -1041,7 +1038,7 @@ async function openModel(files, base, tag, modelXml) {
  * @param {object[]} options.materials see assignMaterials
  * @param {Object<string, number>} options.assigned area key -> material ID; the other areas
  *   aren't used
- * @param {number} options.lift metres above the surface
+ * @param {(lod: number) => number} options.liftOf metres above the surface of the LOD
  * @param {PackageFiles} options.files of the aircraft
  * @param {object} options.aircraft see aircraftParts
  * @param {object} [options.base] base livery, whose models are kept
@@ -1052,7 +1049,7 @@ async function openModel(files, base, tag, modelXml) {
  */
 async function buildDecalModels(decals, options) {
     const { parts, tiles, lods } = decals;
-    const { materials, lift, files, aircraft, base } = options;
+    const { materials, liftOf, files, aircraft, base } = options;
     const assigned = { ...options.assigned, ...assignLods(decals, options.assigned) };
     const materialOf = (area) => materials.find(({ id }) => id === assigned[area]);
     const isChosen = ({ problem, areas }) =>
@@ -1098,12 +1095,7 @@ async function buildDecalModels(decals, options) {
 
     const contents = new Map();
     const textureNames = new Map(); // file -> slot -> name of the texture
-    const usedNames = new Set(
-        files
-            .list()
-            .filter((path) => !path.toLowerCase().includes(`/${PreviewFolder}/`))
-            .map(textureKey)
-    );
+    const usedNames = new Set(files.list().map(textureKey));
     /** @param {string} slot what it is used for, which decides how it is compiled */
     const textureOf = (file, slot) => {
         const bySlot = textureNames.get(file) ?? textureNames.set(file, new Map()).get(file);
@@ -1170,8 +1162,7 @@ async function buildDecalModels(decals, options) {
             names.set(part.key, name);
         }
         const { glb } = part;
-        let ranges;
-        try {
+        const makeRanges = (lift) => {
             const mesh = glb.json.meshes[glb.json.nodes[part.index].mesh];
             const primitives = mesh.primitives.map((primitive) => {
                 const index = primitive.material ?? -1;
@@ -1192,19 +1183,27 @@ async function buildDecalModels(decals, options) {
             });
             // with the unused ones, so that the areas keep their shape at the borders between them
             liftVertices(primitives, lift / scaleOf(part.world));
-            ranges = joinRanges(primitives.filter(({ material }) => material !== undefined));
-        } catch (error) {
-            throw new Error(`${part.name}: ${error.message}.`);
-        }
+            return joinRanges(primitives.filter(({ material }) => material !== undefined));
+        };
+        const rangesByLift = new Map(); // a part for all LODs can have several
         const { gltfs, lodOf } = models.get(tagOf(part));
         for (const [path, model] of gltfs) {
-            if (lod !== undefined && lodOf.get(path) !== lod) {
+            const modelLod = lodOf?.get(path) ?? 0;
+            if (lod !== undefined && modelLod !== lod) {
                 continue;
+            }
+            const lift = liftOf(modelLod);
+            if (!rangesByLift.has(lift)) {
+                try {
+                    rangesByLift.set(lift, makeRanges(lift));
+                } catch (error) {
+                    throw new Error(`${part.name}: ${error.message}.`);
+                }
             }
             const node = structuredClone(part.transform);
             node.mesh = model.addMesh(
                 name,
-                ranges.map(({ material, tile, ...geometry }) => ({
+                rangesByLift.get(lift).map(({ material, tile, ...geometry }) => ({
                     ...geometry,
                     material: materialIndex(model.json, material, tile)
                 }))
@@ -1236,13 +1235,85 @@ async function buildDecalModels(decals, options) {
     return { contents, names, lodCount, added: addedMaterials };
 }
 
+/**
+ * The decals alone, to show them on the loaded aircraft: a glTF per model of the livery.
+ * @param {object} decals, options: see buildDecalModels
+ * @param {object[]} nodes of the assembled aircraft
+ * @returns {Promise<{json: object, files: [string, File][], parents: number[], materials:
+ *   object[]}[]>} files: of the glTF's URIs; parents: index in nodes for each node of its scene;
+ *   materials: { id: see assignMaterials, index: in the glTF }
+ */
+async function buildDecalOverlay(decals, nodes, options) {
+    const { contents, added } = await buildDecalModels({ ...decals, lods: new Map() }, { ...options, base: undefined });
+    const { hostsOfTag, items } = options.aircraft;
+    const itemOf = new Map(items.map((item) => [item.id, item]));
+    const owners = nodes.map((node) => itemOf.get(node.extras?.msfsSource?.item));
+    // like the sim, see assemblePreset
+    const findParent = (host, target) => {
+        const wanted = target?.toLowerCase();
+        const isMergedWith = (item) => mergeHost(item) === mergeHost(host);
+        const isSameModel = (item) => item.model === host.model;
+        for (const isEligible of wanted === undefined ? [] : [isMergedWith, isSameModel]) {
+            for (const nameOf of [uniqueId, ({ name }) => name]) {
+                const index = nodes.findIndex(
+                    (node, i) => owners[i] !== undefined && isEligible(owners[i]) && nameOf(node)?.toLowerCase() === wanted
+                );
+                if (index !== -1) {
+                    return index;
+                }
+            }
+        }
+        return host.wrapperNode;
+    };
+    const overlays = [];
+    for (const [path, content] of contents) {
+        const tag = /^model\.(.+)\/[^/]+\.gltf$/i.exec(path)?.[1];
+        if (tag === undefined) {
+            continue;
+        }
+        const json = JSON.parse(content);
+        const files = [];
+        const useFile = (object, file, name) => {
+            object.uri = `${files.length}_${name}`;
+            files.push([object.uri, new File([file], object.uri)]);
+        };
+        for (const buffer of json.buffers) {
+            useFile(buffer, contents.get(`${folderOf(path)}/${decodeURIComponent(buffer.uri)}`), "buffer.bin");
+        }
+        for (const image of json.images ?? []) {
+            const name = baseName(image.uri.replace(/\\/g, "/")).replace(/\.KTX2$/i, "");
+            useFile(image, contents.get(`texture/${name}`), name);
+            image.extras = { msfsUncompiled: true };
+        }
+        // Once for each part of the aircraft with the tag, e.g. the same engine on both sides
+        const parents = [];
+        const placed = [];
+        for (const host of hostsOfTag.get(tag.toLowerCase())) {
+            for (const scene of json.scenes) {
+                const parent = findParent(host, uniqueId(scene));
+                for (const index of scene.nodes ?? []) {
+                    parents.push(parent);
+                    placed.push(structuredClone(json.nodes[index]));
+                }
+            }
+        }
+        json.nodes = placed;
+        json.scenes = [{ nodes: placed.map((_, index) => index) }];
+        json.scene = 0;
+        const materials = added.filter((one) => one.path === path).map(({ id, index }) => ({ id, index }));
+        overlays.push({ json, files, parents, materials });
+    }
+    return overlays;
+}
+
 export {
-    PreviewFolder,
     aircraftParts,
     assignMaterials,
     assignTextures,
     buildDecalModels,
+    buildDecalOverlay,
     combineDecals,
     importDecals,
+    linearColor,
     splitLod
 };

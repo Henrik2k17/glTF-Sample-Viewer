@@ -13,13 +13,13 @@ export const DecalLiveryPanel = {
         // undefined before the first import, else { files: { name, count: of parts, lods: numbers of the lower ones, lodProblems }[], parts: { key,
         // file, name, target, tag, areas: { key, material, color, triangles, tiles: keys, isCut, sheet }[],
         // problem, warning }[], tiles: { key, udim, name, texture }[], removed, materials: { id, name, color: "#rrggbb", textures: tile key
-        // -> File, for ready-made decals also sheet, model, original, files }[], assigned: area key -> material ID (areas without one aren't used), lift: mm }
+        // -> File, for ready-made decals also sheet, model, original, files }[], assigned: area key -> material ID (areas without one aren't used), lift: mm, lodLifts: lower LOD -> mm (else lift), isShown: on the aircraft }
         decals: { type: Object, default: undefined },
         base: { type: String, default: undefined }, // title of the base livery
         busy: Boolean,
         status: { type: String, default: "" }
     },
-    emits: ["import", "remove", "change", "textures", "preview", "export"],
+    emits: ["import", "remove", "change", "textures", "export"],
     data() {
         return {
             filter: "",
@@ -71,6 +71,12 @@ export const DecalLiveryPanel = {
                     };
                 })
             );
+        },
+        /** The LODs the files have, each with its height. */
+        lifts() {
+            const lods = new Set([0, ...this.decals.files.flatMap((file) => file.lods)]);
+            const { lift, lodLifts } = this.decals;
+            return [...lods].sort((a, b) => a - b).map((lod) => ({ lod, lift: lodLifts[lod] ?? lift }));
         },
         usedCount() {
             return Object.keys(this.decals.assigned).length;
@@ -211,12 +217,12 @@ export const DecalLiveryPanel = {
                 emit(files);
             }
         },
-        setLift(event) {
+        setLift({ lod, lift: old }, event) {
             const lift = Number(event.target.value);
             const isValid = event.target.value !== "" && lift >= 0 && lift <= 50;
-            event.target.value = isValid ? lift : this.decals.lift;
+            event.target.value = isValid ? lift : old;
             if (isValid) {
-                this.$emit("change", { lift });
+                this.$emit("change", lod === 0 ? { lift } : { lodLifts: { ...this.decals.lodLifts, [lod]: lift } });
             }
         }
     },
@@ -242,6 +248,10 @@ export const DecalLiveryPanel = {
             <button class="button is-small textureFolderBtn" title="Remove" v-bind:aria-label="'Remove ' + file.name"
                 v-bind:disabled="busy" v-on:click="$emit('remove', file.name)">&#10005;</button>
         </div>
+        <label class="checkbox decalShown">
+            <input type="checkbox" v-bind:checked="decals.isShown" v-on:change="$emit('change', { isShown: $event.target.checked })">
+            Show on the aircraft
+        </label>
         <p class="textureFoldersInfo">More files are added to these. A file with the same name replaces the old one, and its materials stay. A .glb with "decals" in its name gets an MSFS decal material with the picture in it.</p>
         <div class="modelExport">
             <label class="label">Materials</label>
@@ -355,11 +365,14 @@ export const DecalLiveryPanel = {
                     </template>
                 </template>
             </div>
-            <label class="liveryField">
-                <span>Height (mm)</span>
+            <label class="liveryField" v-for="entry in lifts" v-bind:key="entry.lod">
+                <span>{{ lifts.length > 1 ? "Height LOD " + entry.lod : "Height" }} (mm)</span>
                 <input class="input is-small" type="number" min="0" max="50" step="0.5" title="Distance from the aircraft's surface"
-                    v-bind:value="decals.lift" v-on:change="setLift">
+                    v-bind:value="entry.lift" v-on:change="setLift(entry, $event)">
             </label>
+            <p class="textureFoldersInfo" v-if="lifts.length > 1">
+                The lower LODs use the height of LOD 0 until you change theirs. The aircraft here shows LOD 0.
+            </p>
         </div>
 
         <div class="modelExport">
@@ -368,8 +381,6 @@ export const DecalLiveryPanel = {
                 {{ base ? "The models of the livery " + base + " are kept and extended." : "No livery is chosen on the Models tab, so the models only have the decals." }}
                 Create livery on the Liveries tab adds the decals to a new livery. The .zip has only the model and texture folders, for the livery folder of an SDK project{{ base ? " made from the same livery" : "" }}.
             </p>
-            <button class="button is-small is-rounded is-outlined" v-bind:disabled="busy || usedCount === 0"
-                v-on:click="$emit('preview')">Show on the aircraft</button>
             <button class="button is-small is-rounded is-outlined" v-bind:disabled="busy || usedCount === 0"
                 v-on:click="$emit('export')">Export models (.zip)</button>
         </div>

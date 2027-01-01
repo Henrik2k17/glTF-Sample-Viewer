@@ -1846,8 +1846,7 @@ async function assemblePreset(preset, items, progress, livery = undefined, folde
     // common models), Livery_LOD00.gltf or the first LOD of livery.xml, merged like MergeModels.
     // A variation of a non-modular SimObject has the same role: its texture.<texture> folder
     // replaces textures that the glTF's URIs find elsewhere (the base livery).
-    // A preview (Decal Livery tab) only has what differs from the livery it is based on.
-    const liveryFolders = [livery?.folder, livery?.base?.folder].filter((folder) => folder !== undefined);
+    const liveryFolders = livery === undefined ? [] : [livery.folder];
     const overridingTextureFolders = (item) => {
         if (livery === undefined) {
             return preset.variationTextureFolders ?? [];
@@ -2435,6 +2434,7 @@ export {
     flattenTree,
     localFiles,
     lodGltfs,
+    mergeHost,
     noModelsReason,
     normalizePath,
     parseCfg,

@@ -51,18 +51,18 @@ import {
     serveWorkspace
 } from "./logic/painter_workspace.js";
 import {
-    PreviewFolder,
     aircraftParts,
     assignTextures,
     assignMaterials,
     buildDecalModels,
+    buildDecalOverlay,
     combineDecals,
     importDecals,
+    linearColor,
     splitLod
 } from "./logic/decal_livery.js";
 import {
     checkLiveryForm,
-    editCfg,
     liveryProjectFiles,
     newLiveryForm,
     readLiverySource,
@@ -71,6 +71,7 @@ import {
     suggestPackageName
 } from "./logic/livery_project.js";
 import { describeConfig, itemKeys, objectKeys, readConfigs, uniqueKeys, writeConfigs } from "./logic/view_configs.js";
+import { materialTextureSlots } from "./logic/msfs_texture_xml.js";
 import { ZipWriter } from "./logic/zip_writer.js";
 import { app } from "./ui/ui.js";
 import { EMPTY, Observable, from, merge, of } from "rxjs";
@@ -182,7 +183,11 @@ export default async () => {
     // Decal Livery tab
     let decalFiles = []; // see importDecals
     let decalData = undefined; // their content, see combineDecals
-    let decalPreview = undefined; // { materials: of the decals it was built with, added: see buildDecalModels }
+    // The decals on the shown aircraft: { gltf: of the aircraft, parts: loaded glTFs, materials: { id, index, json }[],
+    // decals: what they were built from }
+    let decalOverlay = undefined;
+    let decalOverlayTimer = undefined;
+    let decalOverlayQueue = Promise.resolve();
 
     state.renderingParameters.useDirectionalLightsWithDisabledIBL = true;
     // MSFS assets have no behaviour graphs (KHR_interactivity); the physics engine
@@ -364,6 +369,7 @@ export default async () => {
                         setupMaterials(gltf);
                         refreshValidationSummary();
                         setupPackageTree(model);
+                        refreshDecalOverlay();
                         // the export workspace keeps the pose it was given
                         setupBehaviors(model.workspace === undefined ? model : undefined);
                         if (model.workspace !== undefined) {
@@ -952,10 +958,6 @@ export default async () => {
             msfsPackage.prepared = undefined; // assemblePreset changes it
             const items = await tree;
             const allLiveries = await findLiveries(preset, items);
-            const preview = allLiveries.find((entry) => entry.id === decalPreviewId(preset));
-            if (preview !== undefined) {
-                Object.assign(preview, { isPreview: true, base: msfsPackage.previewBase });
-            }
             if (generation !== msfsPackage.loading) {
                 return;
             }
@@ -992,7 +994,7 @@ export default async () => {
             msfsPackage.liveries = allLiveries;
             msfsPackage.livery = livery;
             msfsPackage.nodes = json.nodes;
-            app.decalBase = baseLivery()?.title;
+            app.decalBase = livery?.title;
             msfsPackage.presetTextures = presetTextures(json, preset.files);
             msfsPackage.sourceTextures = json.extras?.msfsSourceTextures ?? {};
             uiModel.packageModels.next({ mainFile: msfsPackage.objectUrl, package: true, presetId: id });
@@ -3208,7 +3210,7 @@ export default async () => {
     };
     app.liveryDialogOpened.subscribe(async () => {
         const { preset } = msfsPackage;
-        const livery = baseLivery();
+        const { livery } = msfsPackage;
         app.liveryStatus = "";
         try {
             // another preset or livery changes the choices; the entered text is kept
@@ -3216,11 +3218,11 @@ export default async () => {
                 const source = await readLiverySource({
                     preset,
                     items: [...msfsPackage.byId.values()],
-                    liveries: msfsPackage.liveries.filter(({ isPreview }) => !isPreview),
+                    liveries: msfsPackage.liveries,
                     base: livery,
                     usage: msfsPackage.presetTextures
                 });
-                if (preset !== msfsPackage.preset || livery !== baseLivery()) {
+                if (preset !== msfsPackage.preset || livery !== msfsPackage.livery) {
                     return;
                 }
                 liverySource = { ...source, preset, usage: msfsPackage.presetTextures };
@@ -3276,7 +3278,7 @@ export default async () => {
             const zip = new ZipWriter();
             const add = (path, content) => zip.add(`${packageName}/${path}`, content);
             const withDecals = form.decals && decalPartCount() > 0;
-            const decals = withDecals ? (await buildDecals(source.base)).contents : undefined;
+            const decals = withDecals ? (await buildDecalModels(decalData, { ...decalOptions(), base: source.base })).contents : undefined;
             for (const [path, content] of await liveryProjectFiles(form, source, decals)) {
                 await add(path, content);
             }
@@ -3323,31 +3325,25 @@ export default async () => {
     function resetDecals() {
         decalFiles = [];
         decalData = undefined;
-        decalPreview = undefined;
         app.decals = undefined;
         app.decalStatus = "";
+        refreshDecalOverlay();
     }
     const decalPartCount = () =>
         app.decals?.parts.filter(({ areas }) => areas.some(({ key }) => app.decals.assigned[key] !== undefined))
             .length ?? 0;
-    const decalPreviewId = ({ simObject }) => `${simObject}/${PreviewFolder}`;
-    /** The chosen livery; for the preview of decals the one it is based on. */
-    function baseLivery() {
-        const { livery } = msfsPackage;
-        return livery?.isPreview ? livery.base : livery;
-    }
-    /** The files for the livery's folder, see buildDecalModels. */
-    async function buildDecals(base) {
-        const { materials, assigned, lift } = app.decals;
-        return await buildDecalModels(decalData, {
+    /** See buildDecalModels. */
+    const decalOptions = () => {
+        const { materials, assigned, lift, lodLifts } = app.decals;
+        return {
             materials,
             assigned,
-            lift: lift / 1000,
+            liftOf: (lod) => (lodLifts[lod] ?? lift) / 1000,
             files: msfsPackage.presetFiles,
             aircraft: aircraftParts(msfsPackage.nodes, msfsPackage.byId),
-            base
-        });
-    }
+            base: msfsPackage.livery
+        };
+    };
     /** Runs an action of the tab, which shows its progress and result there. */
     async function runDecalAction(status, action) {
         if (app.exporting) {
@@ -3393,8 +3389,11 @@ export default async () => {
             tiles: Object.freeze(combined.tiles),
             removed: combined.removed,
             ...assignMaterials(combined, previous),
-            lift: previous?.lift ?? 1
+            lift: previous?.lift ?? 1,
+            lodLifts: previous?.lodLifts ?? {},
+            isShown: previous?.isShown ?? true
         };
+        refreshDecalOverlay();
     }
     // Files are added to those already there; one of the same name is a new cut and replaces it.
     app.decalImported.subscribe((files) =>
@@ -3442,52 +3441,109 @@ export default async () => {
     app.decalsChanged.subscribe((change) => {
         app.decals = { ...app.decals, ...change };
         app.decalStatus = "";
-        if (change.materials !== undefined && msfsPackage.livery?.isPreview) {
-            updateDecalPreview();
-        }
+        refreshDecalOverlay();
     });
-    /** Shows edits of the materials of ready-made decals, unless they need other textures. */
-    function updateDecalPreview() {
-        const texturesOf = ({ model }) => JSON.stringify(Object.entries(model.textures).sort());
-        for (const material of app.decals.materials.filter(({ model }) => model !== undefined)) {
-            const built = decalPreview?.materials.get(material.id);
-            if (built === undefined || built.shown === material.model) {
-                continue;
-            }
-            const usesNewFile = Object.values(material.model.textures).some(
-                ({ index }) => material.files[index] !== built.files[index]
-            );
-            if (usesNewFile || texturesOf(material) !== texturesOf(built)) {
-                app.decalStatus = 'Choose "Show on the aircraft" again to see the changed textures.';
-                continue;
-            }
-            built.shown = material.model;
-            const places = decalPreview.added.filter(({ id }) => id === material.id);
-            const isPlace = (source) =>
-                places.some(({ path, index }) => index === source?.index && source.path.endsWith(`/${PreviewFolder}/${path}`));
-            const { gltf } = state;
-            materialEditQueue = materialEditQueue.then(async () => {
-                for (const [index, loaded] of (gltf.sourceMaterialsJson ?? []).entries()) {
-                    if (gltf !== state.gltf || !isPlace(loaded.extras?.msfsSource)) {
-                        continue;
-                    }
-                    const { name, extras } = loaded;
-                    const { textures } = readMaterial(loaded);
-                    const json = writeMaterial({ ...material.model, name, extras, textures });
-                    gltf.sourceMaterialsJson[index] = json; // what the Materials tab starts from
-                    materialDocs.delete(index);
-                    await view.replaceMaterial(state, index, json);
-                    refreshMaterialType(index);
-                    if (app.materialsSelected === index) {
-                        refreshMaterialDetails();
-                    }
-                }
-                redraw = true;
-            }).catch((error) => {
-                console.error("Updating the decal preview failed", error);
-                app.error(`Updating the preview failed: ${error?.message ?? error}`);
+    /** Brings the decals on the shown aircraft up to date. */
+    function refreshDecalOverlay() {
+        clearTimeout(decalOverlayTimer);
+        decalOverlayTimer = setTimeout(() => {
+            decalOverlayQueue = decalOverlayQueue.then(updateDecalOverlay).catch((error) => {
+                console.error("Showing the decals failed", error);
+                app.error(`The decals can't be shown on the aircraft: ${error?.message ?? error}`, 10000);
             });
+        }, 50);
+    }
+    async function updateDecalOverlay() {
+        const { gltf } = state;
+        const { decals } = app;
+        if (app.loadingComponent !== undefined) {
+            return; // runs again once the model is loaded
         }
+        if (decalOverlay?.gltf !== gltf) {
+            decalOverlay = undefined; // went away with its aircraft
+        }
+        const isShown = decals?.isShown && Object.keys(decals.assigned).length > 0;
+        if (isShown && decalOverlay !== undefined && !needsNewOverlay(decals)) {
+            await updateOverlayMaterials(decals);
+            return;
+        }
+        const parts = [];
+        const materials = [];
+        if (isShown) {
+            const overlays = await buildDecalOverlay(decalData, msfsPackage.nodes, decalOptions());
+            for (const { json, files, parents, materials: added } of overlays) {
+                const overlay = await resourceLoader.loadGltf(
+                    ["decals.gltf", new File([JSON.stringify(json)], "decals.gltf")],
+                    files,
+                    false
+                );
+                parts.push({ overlay, parents, materials: added.map((one) => ({ ...one, json: json.materials[one.index] })) });
+            }
+        }
+        if (gltf !== state.gltf) {
+            parts.forEach(({ overlay }) => resourceLoader.unloadGltf(overlay));
+            return; // runs again once the other model is loaded
+        }
+        decalOverlay?.parts.forEach((overlay) => view.removeOverlay(state, overlay));
+        decalOverlay = undefined;
+        for (const { overlay, parents, materials: added } of parts) {
+            const textureOffset = gltf.textures.length;
+            const offset = view.addOverlay(state, overlay, parents);
+            for (const { id, index, json } of added) {
+                materialTextureSlots(json).forEach(([, , info]) => (info.index += textureOffset));
+                materials.push({ id, index: index + offset, json });
+            }
+        }
+        if (isShown) {
+            decalOverlay = { gltf, parts: parts.map(({ overlay }) => overlay), materials, decals };
+        }
+        redraw = true;
+    }
+    /** Whether more changed than colors and parameters since the decals on the aircraft were made. */
+    function needsNewOverlay({ parts, assigned, lift, materials }) {
+        const { decals: built } = decalOverlay;
+        const isSame = (a, b) =>
+            Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([key, value]) => b[key] === value);
+        // the files and how they are used
+        const texturesOf = ({ model, files }) =>
+            Object.fromEntries(
+                Object.entries(model?.textures ?? {}).flatMap(([slot, info]) => [
+                    [slot, JSON.stringify(info)],
+                    [`${slot} file`, files[info.index]]
+                ])
+            );
+        return (
+            parts !== built.parts ||
+            lift !== built.lift ||
+            !isSame(assigned, built.assigned) ||
+            materials.some((material) => {
+                const old = built.materials.find(({ id }) => id === material.id);
+                return (
+                    old !== undefined && // else no area has it
+                    !(isSame(material.textures, old.textures) && isSame(texturesOf(material), texturesOf(old)))
+                );
+            })
+        );
+    }
+    async function updateOverlayMaterials(decals) {
+        const { decals: built } = decalOverlay;
+        decalOverlay.decals = decals;
+        for (const shown of decalOverlay.materials) {
+            const material = decals.materials.find(({ id }) => id === shown.id);
+            const old = built.materials.find(({ id }) => id === shown.id);
+            if (material.model === old.model && material.color === old.color) {
+                continue;
+            }
+            const { json } = shown;
+            if (material.model !== undefined) {
+                shown.json = writeMaterial({ ...material.model, name: json.name, textures: readMaterial(json).textures });
+            } else if (json.pbrMetallicRoughness.baseColorTexture === undefined) {
+                const baseColorFactor = [...linearColor(material.color), 1];
+                shown.json = { ...json, pbrMetallicRoughness: { ...json.pbrMetallicRoughness, baseColorFactor } };
+            }
+            await view.replaceMaterial(state, shown.index, shown.json);
+        }
+        redraw = true;
     }
     app.decalTexturesChosen.subscribe(({ id, files }) => {
         const assigned = assignTextures(app.decals.tiles, files);
@@ -3504,10 +3560,11 @@ export default async () => {
             unused.length > 0
                 ? `Not named like an original texture, so not assigned: ${unused.map(({ name }) => name).join(", ")}.`
                 : "";
+        refreshDecalOverlay();
     });
     app.decalExportRequested.subscribe(() =>
         runDecalAction("Building the models…", async () => {
-            const { contents, names, lodCount } = await buildDecals(baseLivery());
+            const { contents, names, lodCount } = await buildDecalModels(decalData, decalOptions());
             const zip = new ZipWriter();
             for (const [path, content] of contents) {
                 await zip.add(path, content);
@@ -3521,41 +3578,6 @@ export default async () => {
             return `Saved ${fileName} with ${names.size} parts${lodNote}. Extract it into the livery's folder in PackageSources and build the project.`;
         })
     );
-    // The preview is a livery of its own with the new models; the rest comes from its base.
-    app.decalPreviewRequested.subscribe(() =>
-        runDecalAction("Building the models…", async () => {
-            const { preset, presetFiles: files } = msfsPackage;
-            const base = baseLivery();
-            const { materials } = app.decals;
-            const { contents, names, added } = await buildDecals(base);
-            if (preset !== msfsPackage.preset) {
-                return "";
-            }
-            const cfg = base === undefined ? "" : await files.text(`${base.folder}/livery.cfg`);
-            contents.set("livery.cfg", editCfg(cfg, "General", { name: `"Decal preview"` }));
-            const id = decalPreviewId(preset);
-            files.mount(
-                id,
-                [...contents].map(([path, content]) => [path, new File([content], path.split("/").pop())])
-            );
-            msfsPackage.previewBase = base;
-            decalPreview = {
-                materials: new Map(materials.map((one) => [one.id, { ...one, shown: one.model }])),
-                added
-            };
-            await loadPreset(app.loadedPackagePreset, id);
-            if (msfsPackage.livery?.id !== id) {
-                return ""; // another livery was chosen meanwhile, or loading failed (Models tab)
-            }
-            const loaded = new Set(msfsPackage.nodes.map((node) => node.name));
-            const missing = [...names.values()].filter((name) => !loaded.has(name));
-            if (missing.length > 0) {
-                throw new Error(`${missing.length} decal parts are missing in the preview, e.g. ${missing[0]}.`);
-            }
-            return `${names.size} parts are shown as the livery "Decal preview". Choose another one on the Models tab to leave it.`;
-        })
-    );
-
     async function buildSavedFiles() {
         const byFile = new Map(); // path -> [{ sourceIndex, doc, toSource }]
         for (const [index, doc] of materialDocs) {
