@@ -1,5 +1,5 @@
 // Packs the Substance Painter pipeline (viewer, Painter plugin, guide) into one zip that runs on
-// any Windows PC without installing anything:
+// any Windows PC without installing anything. Needs the .NET 10 SDK for the desktop app:
 //
 //     npm run bundle                 builds the renderer and the viewer, then packs
 //     npm run bundle -- --no-build   packs the existing dist
@@ -56,17 +56,14 @@ fs.rmSync(folder, { recursive: true, force: true });
 fs.rmSync(zip, { force: true });
 fs.mkdirSync(folder, { recursive: true });
 
-// Source maps are 50 MB and contain the full source
-fs.cpSync(inRoot("dist"), path.join(folder, "viewer"), {
-    recursive: true,
-    filter: (source) => !source.endsWith(".map")
-});
+// The desktop app and the viewer folder with dist, see desktop/MsfsViewer.csproj
+run("dotnet", ["publish", inRoot("desktop"), "-c", "Release", "-o", folder, "-v", "quiet", "-nologo"], root);
 fs.mkdirSync(path.join(folder, "painter"));
 for (const file of ["painter/msfs_glb_project.py", "painter/README.md", "LICENSE.md", "THIRDPARTY.md"]) {
     fs.copyFileSync(inRoot(file), path.join(folder, file));
 }
 // cmd.exe needs Windows line endings, whatever git checked out
-for (const file of ["README.txt", "Start viewer.cmd", "Install Painter plugin.cmd", "serve.ps1"]) {
+for (const file of ["README.txt", "Install Painter plugin.cmd"]) {
     const text = fs.readFileSync(inRoot("bundle", file), "utf8").replaceAll("{{version}}", `${date}, ${commit}`);
     fs.writeFileSync(path.join(folder, file), text.replace(/\r?\n/g, "\r\n"));
 }

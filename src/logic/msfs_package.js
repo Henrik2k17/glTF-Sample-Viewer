@@ -251,6 +251,7 @@ class PackageFiles {
                 }
             }
         }
+        shareSimObjects([...roots.values()]);
         const packages = [...roots.entries()].map(([root, files]) => {
             const base = virtualUrl(registerVirtualFiles(files));
             return new PackageFiles(
@@ -338,9 +339,60 @@ async function findSimObjectFolders(entries, label) {
     return [...found.values()];
 }
 
+/**
+ * Built packages can split a SimObject: the Fenix A320's presets use the cockpit and engines in
+ * fnx-aircraft-a32x-common. The sim has the files of all packages in one file system, so each package
+ * gets what the others have in the folders of its SimObjects and it lacks itself. Presets and liveries
+ * stay with their package. Left out are sources, which have the SimObjects of their built package
+ * again, and the sim's own packages, whose models are partly found by what no config mentions.
+ * @param {Array<Array<[string, File]>>} packages files of each package by path, gets the added ones
+ */
+function shareSimObjects(packages) {
+    const shared = new Map(); // lower case SimObject folder -> the packages that have it, with these files
+    for (const files of packages) {
+        const names = new Set(files.map(([path]) => path.toLowerCase()));
+        if (!names.has("layout.json") || names.has(ConfigArchive)) {
+            continue;
+        }
+        const folders = new Map();
+        for (const entry of files) {
+            const match = /^(simobjects\/[^/]+\/[^/]+)\/([^/]+)\//i.exec(entry[0]);
+            if (match === null) {
+                continue;
+            }
+            const folder = match[1].toLowerCase();
+            if (!folders.has(folder)) {
+                folders.set(folder, []);
+            }
+            if (!/^(presets|liveries)$/i.test(match[2])) {
+                folders.get(folder).push(entry);
+            }
+        }
+        for (const [folder, inside] of folders) {
+            if (!shared.has(folder)) {
+                shared.set(folder, []);
+            }
+            shared.get(folder).push({ files, names, inside });
+        }
+    }
+    for (const owners of shared.values()) {
+        for (const { files, names } of owners) {
+            for (const other of owners.filter((owner) => owner.files !== files)) {
+                for (const entry of other.inside) {
+                    const name = entry[0].toLowerCase();
+                    if (!names.has(name)) {
+                        names.add(name);
+                        files.push(entry);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Virtual files: fetch() of <origin>/__msfs_package__/<id>/<path> is answered from local files,
 // so the renderer can resolve relative URIs (buffers, textures, texture.cfg fallbacks) as usual.
-const virtualFiles = new Map(); // id -> Map(lower case path -> File)
+const virtualFiles = new Map(); // id -> Map(lower case path -> File, FileSystemFileHandle or ServedFile)
 let nextVirtualId = 1;
 const virtualUrl = (id) => `${location.origin}${VirtualPrefix}${id}/`;
 
@@ -378,6 +430,9 @@ function installFetchShim() {
         const entry = virtualFiles.get(id)?.get(path);
         if (entry === undefined) {
             return Promise.resolve(new Response(null, { status: 404, statusText: "Not Found" }));
+        }
+        if (entry.servedUrl !== undefined) {
+            return originalFetch(entry.servedUrl, init);
         }
         // a File, or a FileSystemFileHandle of a picked folder (read on demand)
         const file = typeof entry.getFile === "function" ? entry.getFile() : Promise.resolve(entry);
@@ -457,6 +512,37 @@ async function scanDirectory(directory, onProgress) {
         console.info(`Package folder scan: no .cfg files listed; ${probed} found by name`);
     }
     console.info(`Package folder scan: ${entries.length} files in ${folders} folders`, failed);
+    entries.failedFolders = failed;
+    return entries;
+}
+
+/** A file in a folder the desktop app serves. In another tab only servedUrl is left of it (see adopt). */
+class ServedFile {
+    constructor(servedUrl) {
+        this.servedUrl = servedUrl;
+    }
+
+    /** Like a FileSystemFileHandle's. */
+    async getFile() {
+        const response = await fetch(this.servedUrl);
+        if (!response.ok) {
+            throw new Error(`${this.servedUrl}: ${response.status} ${response.statusText}`);
+        }
+        return await response.blob();
+    }
+}
+
+/**
+ * Lists a folder the desktop app serves like scanDirectory, as [relative path, ServedFile].
+ * @param {string} url see desktop/SharedFolders.cs
+ */
+async function listServedFolder(url) {
+    const response = await fetch(url);
+    if (!response.ok) {
+        throw new Error("The folder can't be read. It may have been moved, renamed or deleted. Choose it again.");
+    }
+    const { files, failed } = await response.json();
+    const entries = files.map((path) => [path, new ServedFile(url + encodePath(path))]);
     entries.failedFolders = failed;
     return entries;
 }
@@ -2435,6 +2521,7 @@ export {
     findLiveries,
     findPresets,
     flattenTree,
+    listServedFolder,
     localFiles,
     lodGltfs,
     mergeHost,

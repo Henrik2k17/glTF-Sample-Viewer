@@ -25,6 +25,7 @@ import { summarizeValidation } from "./logic/validation_summary.js";
 import { TextureFolders } from "./logic/texture_folders.js";
 import { BehaviorDefs } from "./logic/behavior_defs.js";
 import { RecentPackages, copyConfigs, layoutStamp } from "./logic/recent_packages.js";
+import { chooseFolder, isDesktopApp } from "./logic/desktop_app.js";
 import { MeshEditor } from "./logic/mesh_editor.js";
 import { PerfOverlay } from "./logic/perf_overlay.js";
 import {
@@ -35,6 +36,7 @@ import {
     findLiveries,
     findPresets,
     flattenTree,
+    listServedFolder,
     localFiles,
     noModelsReason,
     releaseVirtualFiles,
@@ -862,7 +864,7 @@ export default async () => {
 
     async function rememberPackage(name, presets, origin) {
         try {
-            const { url, handle, files } = (await origin) ?? {};
+            const { url, handle, files, path } = (await origin) ?? {};
             if (url === undefined && handle === undefined) {
                 return;
             }
@@ -870,9 +872,9 @@ export default async () => {
             const more = objects.length > 2 ? ` and ${objects.length - 2} more` : "";
             const root = url?.replace(/(\/|\/layout\.json)+$/i, ""); // the same for all ways to write it
             await recentPackages.add({
-                name: root?.split("/").pop() || name,
+                name: (path === undefined && root?.split("/").pop()) || name,
                 detail: objects.slice(0, 2).join(", ") + more,
-                ...(url === undefined ? { handle } : { url: `${root}/` })
+                ...(url === undefined ? { handle } : { url: `${root}/`, path })
             }, files && (await copyConfigs(files)));
         } catch (error) {
             console.warn("The package can't be listed as recent", error);
@@ -2251,6 +2253,26 @@ export default async () => {
         releaseVirtualFiles();
         openPackages(() => PackageFiles.fromUrl(url), url, { url });
     }
+    /** What the listed files of a folder are, after telling about folders that can't be read. */
+    function packagesInFolder(entries, name) {
+        msfsPackage.scannedCount = entries.length;
+        msfsPackage.scannedFiles = entries.map(([path]) => path);
+        const { failedFolders } = entries;
+        if (entries.length === 0 && failedFolders.length > 0) {
+            throw new Error(`The folder ${name} can't be read. It may have been moved, renamed or deleted.`);
+        }
+        if (failedFolders.length > 0) {
+            app.warn(`${failedFolders.length} folders could not be read: ${failedFolders.slice(0, 3).join("; ")}`);
+        }
+        return PackageFiles.fromFiles(entries, name);
+    }
+    /** A folder chosen in the desktop app, which serves its files under the URL. */
+    function openServedFolder({ url, path }) {
+        const name = path.split("\\").findLast((part) => part !== "");
+        msfsPackage.cfgBlocked = false;
+        releaseVirtualFiles();
+        openPackages(async () => packagesInFolder(await listServedFolder(url), name), name, { url, path });
+    }
     /** @param {Array<[string, File]>} [files] the same folder's files, if .cfg files could be read */
     function openPackageFolder(handle, files) {
         msfsPackage.folder = handle;
@@ -2272,18 +2294,8 @@ export default async () => {
                     );
                 }
             }
-            msfsPackage.scannedCount = entries.length;
-            msfsPackage.scannedFiles = entries.map(([path]) => path);
             msfsPackage.cfgBlocked = entries.cfgHidden && entries.cfgProbed === 0;
-            if (entries.length === 0 && entries.failedFolders.length > 0) {
-                throw new Error(`The folder ${handle.name} can't be read. It may have been moved, renamed or deleted.`);
-            }
-            if (entries.failedFolders.length > 0) {
-                app.warn(
-                    `${entries.failedFolders.length} folders could not be read: ${entries.failedFolders.slice(0, 3).join("; ")}`
-                );
-            }
-            return PackageFiles.fromFiles(entries, handle.name);
+            return packagesInFolder(entries, handle.name);
         }, handle.name, { handle, files });
     }
     /** Paths relative to the folder: without its own name in front. */
@@ -2313,8 +2325,12 @@ export default async () => {
     });
     // The browser may ask for access again, which needs the click's user activation: no await
     // before it.
-    app.packageOpenRecent.subscribe(async ({ name, url, handle }) => {
+    app.packageOpenRecent.subscribe(async ({ name, url, handle, path }) => {
         app.loadMode = "package";
+        if (path !== undefined) {
+            openServedFolder({ url, path });
+            return;
+        }
         if (url !== undefined) {
             app.packageUrl = url;
             openPackageUrl(url);
@@ -2332,7 +2348,14 @@ export default async () => {
     });
     app.packageRemoveRecent.subscribe((entry) => recentPackages.remove(entry));
     // The folder picker needs the click's user activation: no await before it.
-    app.packageOpenFolder.subscribe(() => {
+    app.packageOpenFolder.subscribe(async () => {
+        if (isDesktopApp) {
+            const folder = await chooseFolder();
+            if (folder !== undefined) {
+                openServedFolder(folder);
+            }
+            return;
+        }
         const picked = window.showDirectoryPicker({ id: "msfsPackage", mode: "read" });
         picked.then(
             (handle) => openPackageFolder(handle),

@@ -4,8 +4,9 @@ Version: {{version}}
 This package takes an MSFS 2024 model or aircraft into Substance 3D Painter with its PBR textures
 already assigned, and exports the painted textures under their original file names.
 
-You need: Windows 10 or 11, Chrome or Edge, an internet connection (icons, fonts and lighting are
-loaded online) and Substance 3D Painter (tested with 12.2.1). Nothing else has to be installed.
+You need: Windows 10 or 11, an internet connection (icons, fonts and lighting are loaded online) and
+Substance 3D Painter (tested with 12.2.1). Nothing else has to be installed. The viewer uses the Edge
+WebView2 Runtime, which Windows 11 and up-to-date Windows 10 PCs already have.
 
 
 SET UP (ONCE)
@@ -14,24 +15,24 @@ SET UP (ONCE)
 2. Double-click "Install Painter plugin.cmd".
 3. Start Painter and enable "msfs_glb_project" in the Python menu.
 
-Windows may warn about an unknown publisher for the .cmd files: choose More info > Run anyway.
+Windows may warn about an unknown publisher for "MSFS Viewer.exe" and the .cmd file: choose More info >
+Run anyway.
 To install the plugin by hand, copy painter\msfs_glb_project.py to
 Documents\Adobe\Adobe Substance 3D Painter\python\plugins.
 
 
 1. EXPORT FROM THE VIEWER
 
-1. Double-click "Start viewer.cmd". The viewer opens in your browser. Keep the black window open
-   while you use it. Use Chrome or Edge: if another browser opens, copy the address into one of them.
+1. Double-click "MSFS Viewer.exe". Keep it next to the "viewer" folder.
 2. On the Models tab, switch to "MSFS package", choose "Open folder..." and select the package (the
    folder with layout.json). Choose a preset and, if there are any, a livery, then press Load.
-   The last five packages are listed at the top of the tab; Chrome and Edge may ask for access again.
-   If the viewer says that the browser hides .cfg files, click "Read .cfg files..." and choose the same
-   folder again. The viewer keeps a copy, so this is needed once per package (and after updates to it).
+   The last five packages are listed at the top of the tab.
+   Some aircraft are split over several packages, e.g. the Fenix A320 and its fnx-aircraft-a32x-common.
+   Select the folder that contains them, such as Community: the viewer then uses all of them.
    For a single model, drop the folder with its .gltf, .bin and textures onto the view.
 3. Untick the parts you don't want to paint. Fewer parts make Painter faster.
 4. On the Liveries tab, under "Export for Substance Painter", choose "Open export workspace". It opens in another
-   browser tab with the parts, pose and view shown now. Combine materials into UDIMs if you like, then export and
+   window with the parts, pose and view shown now. Combine materials into UDIMs if you like, then export and
    save the .glb file. There you can also edit materials, change the pose, and remove mesh nodes, elements, UV islands or faces.
 
 
@@ -54,7 +55,7 @@ GOOD TO KNOW
 - To see liveries from other packages, choose a preset and then "Add liveries..." below the livery
   list on the Models tab. Pick a livery package, a folder with several of them, or the
   PackageSources folder of a project to see a livery before it is built; pick it again after changing
-  its textures. The browser may call it an upload, but the files stay on your PC.
+  its textures. The dialog may call it an upload, but the files stay on your PC.
 - "Create livery..." on the Liveries tab makes an MSFS 2024 SDK project for a new livery of the loaded
   aircraft. Extract the .zip, replace the textures with the painted ones of the same name, and open
   the project's .xml in the simulator's Project Editor to build it.
@@ -72,11 +73,12 @@ GOOD TO KNOW
   painted.
   For some materials only, tick them in the export workspace and choose "Export textures of ticked...".
 - The Configs tab saves the current view under a name: camera, display settings, hidden parts and
-  materials, moved animations and behavior variables. It is stored in your browser, per aircraft or
+  materials, moved animations and behavior variables. It is stored on your PC, per aircraft or
   model, and also works after you switch to another livery.
 - Define UDIMs before the export. Painter can't add them to an existing project.
 - Hide parts of a large aircraft before the export: Adobe recommends at most 10 million triangles.
-- If the viewer is slow, turn on hardware acceleration in the browser's system settings.
+- Versions before the desktop app ran in Chrome or Edge. Their saved views, UDIMs and recent packages stay
+  in that browser.
 - The models you open stay on your PC, nothing is uploaded.
 - For an update, replace the whole folder and run "Install Painter plugin.cmd" again.
 

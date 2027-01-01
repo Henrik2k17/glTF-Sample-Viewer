@@ -120,6 +120,13 @@ For local usage and debugging, please follow these instructions:
 
 When making changes, the project is automatically rebuilt and the `./dist` directory is populated with the web app. This directory contains all files necessary for deployment to a webserver.
 
+### Desktop app
+
+`desktop/` is a Windows app around the web app: an ASP.NET server for `./dist` on this PC only, and a window with Edge WebView2. "Open folder…" uses a Windows dialog there, and the server gives the viewer the chosen folder: the browser would hide its .cfg files. It needs the .NET 10 SDK and a finished build of the web app.
+
+- `dotnet run --project desktop` starts it
+- `npm run bundle` builds everything and packs it with the Painter plugin into `./release`
+
 ## Debugging
 
 - Requirements

@@ -1,4 +1,5 @@
 // The MSFS packages opened last (Models tab): URLs, and the handles of picked or dropped folders.
+// Folders chosen in the desktop app have a URL and the path to show.
 //
 // Chrome and Edge hide .cfg files from folder handles, but not from dropped folders and the classic
 // folder dialog. So a copy of those files is kept with a handle, to open the package from it later.
@@ -9,7 +10,7 @@ const ListKey = "recentPackages";
 const MaxCount = 5;
 
 /**
- * The list, the last opened one first: { name, detail, url } or { name, detail, handle, configsKey }.
+ * The list, the last opened one first: { name, detail, url, path } or { name, detail, handle, configsKey }.
  * configsKey: where the copies are stored, undefined without any.
  */
 const readList = async () => (await dbAccess("readonly", (store) => store.get(ListKey))) ?? [];

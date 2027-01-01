@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>MSFS Viewer</AssemblyName>
+    <RootNamespace>MsfsViewer</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- dotnet publish: one .exe that needs no installed .NET, next to the viewer folder -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishSelfContained>true</PublishSelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>embedded</DebugType>
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45" GeneratePathProperty="true" />
+  </ItemGroup>
+
+  <!-- The viewer as built by rollup. Source maps are 50 MB and contain the full source. -->
+  <ItemGroup>
+    <Content Include="..\dist\**" Exclude="..\dist\**\*.map" LinkBase="viewer"
+             CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <Content Include="$(PkgMicrosoft_Web_WebView2)\LICENSE.txt" Link="licenses\WebView2.txt"
+             CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
+  <!-- Comes with the package, conflicts with Windows Forms and isn't used -->
+  <Target Name="LeaveOutWpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The published .exe contains .NET -->
+  <Target Name="AddDotNetLicenses" BeforeTargets="ComputeResolvedFilesToPublishList" DependsOnTargets="ResolveFrameworkReferences">
+    <ItemGroup>
+      <NetRuntime Include="@(ResolvedRuntimePack)" Condition="'%(FrameworkName)' == 'Microsoft.NETCore.App'" />
+      <NetLicense Include="%(NetRuntime.PackageDirectory)\LICENSE.TXT;%(NetRuntime.PackageDirectory)\THIRD-PARTY-NOTICES.TXT" />
+      <ResolvedFileToPublish Include="@(NetLicense)" RelativePath="licenses\NET-%(Filename).txt"
+                             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="CheckViewer" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('..\dist\GltfSVApp.js')" Text="The viewer isn't built: run &quot;npm run build&quot; first." />
+  </Target>
+
+</Project>

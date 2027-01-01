@@ -163,7 +163,7 @@
                                 <details class="recentPackages" v-if="recentPackages.length > 0" v-bind:open="packageSource === ''">
                                     <summary>Recent packages</summary>
                                     <div v-for="(entry, index) in recentPackages" v-bind:key="index" class="textureFolderRow">
-                                        <button class="recentPackage" v-bind:title="entry.url ?? 'Folder ' + entry.name" v-on:click="packageOpenRecent.next(entry)">
+                                        <button class="recentPackage" v-bind:title="entry.path ?? entry.url ?? 'Folder ' + entry.name" v-on:click="packageOpenRecent.next(entry)">
                                             <span class="recentPackageName">{{ entry.name }}</span>
                                             <span class="painterTexture">{{ entry.detail }}</span>
                                         </button>
